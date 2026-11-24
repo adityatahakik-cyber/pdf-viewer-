@@ -1,104 +1,98 @@
-PDF_Viewer 2.0 (Phase 2 - markup)
-Offline PDF viewer for Windows and macOS, with a Windows XP look.
+PDF_Viewer
+==========
+An offline PDF viewer and markup tool for Windows and macOS.
+No internet connection is used at any time. Nothing is sent anywhere.
+
+Publisher: MECH
 
 
-====================================================================
- INSTALL  -  pick your system and double-click one file
-====================================================================
+WHAT IT DOES
+------------
+Phase 1 - Viewing
+  Open PDF, XPS, EPUB, CBZ, FB2 and MOBI files
+  Several documents open at once in tabs
+  Pages render in background processes, so the window never freezes
+  Zoom with Ctrl + mouse wheel, fit width, fit page, actual size, marquee zoom
+  Single page, continuous and two-page spreads
+  Rotate the view without changing the file
+  Page thumbnails, bookmarks, text selection and copy
+  Search with match case and whole words
+  Clickable links, back and forward navigation
+  Print, including oversized drawings scaled to fit the paper
+  Password-protected files
+  Full screen and presentation mode
+  Remembers the page and zoom for every file you open
+  Status bar shows paper size and the cursor position in millimetres
 
-WINDOWS
-  1. Install Python from python.org if you don't have it
-     (during setup, tick "Add python.exe to PATH").
-  2. Double-click:   Install on Windows.bat
-  3. Wait a few minutes. When it finishes it tells you where the
-     program is: dist\PDF_Viewer\PDF_Viewer.exe
-  4. Move that whole PDF_Viewer folder anywhere you like and double-
-     click PDF_Viewer.exe to start. No internet needed after this.
+Phase 2 - Markup
+  Highlight, underline and strikethrough on selected text
+  Sticky notes and text boxes
+  Pen (freehand), line, arrow, rectangle, ellipse
+  Revision clouds
+  Stamps: APPROVED, REJECTED, DRAFT, FOR REVIEW
+  Seven colours
+  Comments panel listing every markup in the document
+  Undo and redo
+  Save, Save As, and Flatten (bakes markup in so it cannot be edited)
 
-macOS
-  1. Install Python 3 from python.org if you don't have it.
-  2. In Finder, double-click:   Install on Mac.command
-     (If macOS blocks it: right-click the file > Open > Open.)
-  3. Wait a few minutes. It builds "PDF_Viewer.app" in the
-     dist folder.
-  4. Drag "PDF_Viewer.app" into Applications. First launch:
-     right-click it > Open > Open (clears the warning, once).
-
-That's the whole process. The installer makes a private setup in a
-.venv folder and downloads the two libraries once; after the build
-the app runs fully offline with no Python needed.
-
-
-====================================================================
- JUST TRY IT FIRST (no build, needs Python)
-====================================================================
-  Windows:  Run without installing (Windows).bat
-  macOS  :  Run without installing (Mac).command
-This starts the viewer straight away. Good for a quick look before
-building the standalone app.
-
-
-====================================================================
- MAKE IT OPEN PDFs BY DEFAULT  (optional)
-====================================================================
-  Windows: right-click any PDF > Open with > Choose another app >
-           browse to PDF_Viewer.exe > tick "Always".
-  macOS  : right-click any PDF > Open With > Other > pick
-           "PDF_Viewer" > tick "Always Open With".
+Phase 3 - Pages
+  Insert blank pages, duplicate pages, delete pages
+  Rotate pages permanently (unlike the view rotation above)
+  Reorder pages by dragging thumbnails
+  Reverse the whole page order
+  Extract pages to a new PDF, optionally one file per page
+  Combine several PDFs into one
+  Split a PDF into chunks, by page ranges, or one file per page
+  Export pages as PNG or JPG at up to 600 dpi
+  Create a PDF from image files, at image size or on A4/A3/Letter
+  Compress a PDF (often 50-90 percent smaller)
+  Fill in PDF form fields - click a field to type, tick or choose
 
 
-====================================================================
- WHAT IT DOES
-====================================================================
-Open (menu, drag-and-drop, double-click, recent list), tabs, fast
-tiled rendering in background processes, zoom (presets, Ctrl/Cmd +
-wheel, fit width/page, actual size, marquee zoom), single /
-continuous / two-page, rotate view, thumbnails, bookmarks, text
-select + copy, search with match case / whole words, clickable
-links, back/forward, print, document properties, password PDFs,
-full screen, presentation mode, remembers the page and zoom of
-every file, page size + cursor X/Y in mm on the status bar.
-Press F1 inside the app for all keyboard shortcuts.
+HOW TO USE THE PAGE TOOLS
+-------------------------
+Most page work happens in the Pages panel on the left (press F4 to show it).
 
-Phase 2 markup tools:
-Highlight (Ctrl+H), underline (Ctrl+U), strikethrough (Ctrl+Shift+K),
-sticky notes (N), text boxes (T), freehand pen (P), line, arrow,
-rectangle, ellipse, revision cloud (C), stamps (APPROVED, REJECTED,
-DRAFT, FOR REVIEW). Pick a colour from the toolbar dropdown.
-All markup saves into the PDF as standard annotations - Adobe Reader
-and every other PDF viewer will see them. Ctrl+Z / Ctrl+Y undo and redo.
-Save with Ctrl+S, or File > Flatten to bake the markup permanently
-into the page before sending to a supplier.
+  Drag a thumbnail            move that page somewhere else
+  Ctrl + click thumbnails     pick several pages at once
+  Right-click a thumbnail     insert, rotate, duplicate, extract or delete
+  Delete key                  delete the selected pages
+
+The Document menu does the same things to the page you are looking at.
+File > Create / Combine and File > Export hold the multi-file tools.
 
 
-====================================================================
- STACK & FILES
-====================================================================
-Python + PySide6 (Qt) + PyMuPDF. No browser, no web engine.
+IMPORTANT - SAVING
+------------------
+Page edits and markup are held in memory until you save.
 
-  main.py            start-up
-  install.py         the cross-platform installer (both OSes)
-  app/pdfview.py     page area: layout, zoom, tiles, selection, links
-  app/pool.py        background render processes
-  app/worker.py      MuPDF rendering + search
-  app/panels.py      thumbnails, bookmarks, search panel, tabs
-  app/mainwindow.py  menus, toolbar, status bar, print, dialogs
-  app/xpframe.py     XP blue title bar and window frame
-  app/theme.py       XP Luna colours for every control
-  app/icons.py       toolbar icons, drawn in code
-  installer.iss      optional Windows Setup.exe (Inno Setup, advanced)
-  Settings: Windows %APPDATA%\PDF_Viewer , macOS ~/.config/PDF_Viewer
+  Ctrl+S            save back into the same file
+  Ctrl+Shift+S      save to a new file, leaving the original alone
+
+If you close a document with unsaved changes, you are asked first. Choosing
+Discard throws the changes away and leaves your original file untouched. If
+you are unsure about an edit, use Save As and keep the original.
 
 
-====================================================================
- NOTES
-====================================================================
-- macOS and Windows builds must each be made on that system:
-  a Mac app cannot be built on Windows, or the reverse. Run the
-  installer on each machine where you want the app.
-- The XP blue title bar is drawn by the app, so it looks the same
-  on both systems. If it ever misbehaves, turn it off in
-  View > Use XP Window Frame (uses the native window next launch).
-- PyMuPDF is AGPL: fine for personal and in-house company use.
-  Selling or distributing the program outside needs a commercial
-  MuPDF licence.
+FORM FIELDS
+-----------
+Fillable fields are shaded light blue. Click one to fill it in: type for a
+text field, click to tick a checkbox, or pick from the list for a dropdown.
+Turn the shading off under View > Highlight Form Fields.
+Fields marked read-only by whoever made the form cannot be changed.
+
+
+KEYBOARD SHORTCUTS
+------------------
+Press F1 inside the program for the full list.
+
+
+INSTALLING
+----------
+Windows   run PDF_Viewer.exe. No installation needed.
+macOS     drag PDF_Viewer.app to Applications. The first time, right-click
+          it and choose Open, because it is not signed by Apple.
+
+Settings are stored per user:
+  Windows   %APPDATA%\PDF_Viewer
+  macOS     ~/.config/PDF_Viewer

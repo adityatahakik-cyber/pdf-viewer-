@@ -1,0 +1,430 @@
+"""Dialogs for Phase 3 page operations: merge, split, extract, export."""
+import os
+import re
+
+from PySide6.QtCore import Qt, QSize
+from PySide6.QtGui import QIcon
+from PySide6.QtWidgets import (QDialog, QVBoxLayout, QHBoxLayout, QLabel,
+                               QLineEdit, QPushButton, QComboBox, QSpinBox,
+                               QDoubleSpinBox, QCheckBox, QRadioButton,
+                               QButtonGroup, QGroupBox, QListWidget,
+                               QListWidgetItem, QFileDialog, QMessageBox,
+                               QDialogButtonBox, QGridLayout, QWidget,
+                               QFrame, QProgressDialog, QApplication)
+
+from . import icons
+
+# ---------------------------------------------------------------------------
+# page-range helper used by several dialogs
+# ---------------------------------------------------------------------------
+_RANGE_TOKEN = re.compile(r"^\s*(\d+)\s*(?:-\s*(\d+))?\s*$")
+
+
+def parse_page_range(text, page_count):
+    """Parse a page range like '1,3,5-10' into a sorted list of 0-based indices.
+
+    Returns [] if empty or invalid. Out-of-range indices are clamped.
+    """
+    if not text or not text.strip():
+        return []
+    out = set()
+    for piece in text.split(","):
+        m = _RANGE_TOKEN.match(piece)
+        if not m:
+            return None  # invalid
+        a = int(m.group(1))
+        b = int(m.group(2)) if m.group(2) else a
+        if b < a:
+            a, b = b, a
+        for p in range(a, b + 1):
+            if 1 <= p <= page_count:
+                out.add(p - 1)
+    return sorted(out)
+
+
+def format_page_range(indices):
+    """Format a list of 0-based page indices back into a 1-based range string."""
+    if not indices:
+        return ""
+    pages = sorted(set(indices))
+    out = []
+    i = 0
+    while i < len(pages):
+        j = i
+        while j + 1 < len(pages) and pages[j + 1] == pages[j] + 1:
+            j += 1
+        a, b = pages[i] + 1, pages[j] + 1
+        out.append("%d" % a if a == b else "%d-%d" % (a, b))
+        i = j + 1
+    return ", ".join(out)
+
+
+# ---------------------------------------------------------------------------
+# page-range selector widget (reused)
+# ---------------------------------------------------------------------------
+class PageRangeWidget(QGroupBox):
+    """Radio buttons: All / Current / Range + custom field."""
+    def __init__(self, page_count, current_page=0, title="Page range"):
+        super().__init__(title)
+        self.page_count = page_count
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(10, 8, 10, 8)
+        self.all_rb = QRadioButton("All pages (%d)" % page_count)
+        self.cur_rb = QRadioButton("Current page (%d)" % (current_page + 1))
+        self.rng_rb = QRadioButton("Pages:")
+        self.all_rb.setChecked(True)
+        lay.addWidget(self.all_rb)
+        lay.addWidget(self.cur_rb)
+        row = QHBoxLayout()
+        row.addWidget(self.rng_rb)
+        self.edit = QLineEdit()
+        self.edit.setPlaceholderText("e.g.  1,3,5-10")
+        row.addWidget(self.edit, 1)
+        lay.addLayout(row)
+        self.current_page = current_page
+        self.edit.textChanged.connect(lambda _: self.rng_rb.setChecked(True))
+
+    def selected_pages(self):
+        """Return the 0-based page indices currently chosen, or None if the
+        custom range is invalid."""
+        if self.all_rb.isChecked():
+            return list(range(self.page_count))
+        if self.cur_rb.isChecked():
+            return [self.current_page]
+        pages = parse_page_range(self.edit.text(), self.page_count)
+        return pages  # may be None (invalid) or [] (empty)
+
+
+# ---------------------------------------------------------------------------
+# Extract Pages dialog
+# ---------------------------------------------------------------------------
+class ExtractDialog(QDialog):
+    def __init__(self, ctx, parent=None):
+        super().__init__(parent)
+        self.ctx = ctx
+        self.setWindowTitle("Extract Pages")
+        self.setMinimumWidth(380)
+        lay = QVBoxLayout(self)
+        self.range_widget = PageRangeWidget(ctx.count, _current_page(parent),
+                                            "Pages to extract")
+        lay.addWidget(self.range_widget)
+        self.each_page = QCheckBox("Save each page as a separate file")
+        lay.addWidget(self.each_page)
+        self.delete_after = QCheckBox("Delete extracted pages from this document")
+        lay.addWidget(self.delete_after)
+        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok
+                                   | QDialogButtonBox.StandardButton.Cancel)
+        buttons.accepted.connect(self.accept)
+        buttons.rejected.connect(self.reject)
+        lay.addWidget(buttons)
+
+
+# ---------------------------------------------------------------------------
+# Combine PDFs dialog
+# ---------------------------------------------------------------------------
+class CombineDialog(QDialog):
+    def __init__(self, initial_paths=None, parent=None):
+        super().__init__(parent)
+        self.setWindowTitle("Combine PDFs")
+        self.resize(560, 420)
+        lay = QVBoxLayout(self)
+        lay.addWidget(QLabel("Files to combine, in order:"))
+        self.list = QListWidget()
+        self.list.setSelectionMode(QListWidget.SelectionMode.ExtendedSelection)
+        lay.addWidget(self.list, 1)
+        if initial_paths:
+            for p in initial_paths:
+                self._add_path(p)
+        btn_row = QHBoxLayout()
+        add_btn = QPushButton("Add Files...")
+        add_btn.clicked.connect(self._add_files)
+        rm_btn = QPushButton("Remove")
+        rm_btn.clicked.connect(self._remove)
+        up_btn = QPushButton("Move Up")
+        up_btn.clicked.connect(lambda: self._move(-1))
+        dn_btn = QPushButton("Move Down")
+        dn_btn.clicked.connect(lambda: self._move(+1))
+        btn_row.addWidget(add_btn)
+        btn_row.addWidget(rm_btn)
+        btn_row.addWidget(up_btn)
+        btn_row.addWidget(dn_btn)
+        btn_row.addStretch(1)
+        lay.addLayout(btn_row)
+        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok
+                                   | QDialogButtonBox.StandardButton.Cancel)
+        buttons.button(QDialogButtonBox.StandardButton.Ok).setText("Combine...")
+        buttons.accepted.connect(self.accept)
+        buttons.rejected.connect(self.reject)
+        lay.addWidget(buttons)
+
+    def _add_path(self, path):
+        it = QListWidgetItem(os.path.basename(path))
+        it.setToolTip(path)
+        it.setData(Qt.ItemDataRole.UserRole, path)
+        self.list.addItem(it)
+
+    def _add_files(self):
+        paths, _ = QFileDialog.getOpenFileNames(self, "Add PDFs", "",
+                                                 "PDF files (*.pdf)")
+        for p in paths:
+            self._add_path(p)
+
+    def _remove(self):
+        for it in self.list.selectedItems():
+            self.list.takeItem(self.list.row(it))
+
+    def _move(self, d):
+        rows = sorted((self.list.row(i) for i in self.list.selectedItems()),
+                      reverse=(d > 0))
+        for r in rows:
+            nr = r + d
+            if 0 <= nr < self.list.count():
+                it = self.list.takeItem(r)
+                self.list.insertItem(nr, it)
+                it.setSelected(True)
+
+    def paths(self):
+        return [self.list.item(i).data(Qt.ItemDataRole.UserRole)
+                for i in range(self.list.count())]
+
+
+# ---------------------------------------------------------------------------
+# Split PDF dialog
+# ---------------------------------------------------------------------------
+class SplitDialog(QDialog):
+    def __init__(self, page_count, parent=None):
+        super().__init__(parent)
+        self.setWindowTitle("Split PDF")
+        self.setMinimumWidth(380)
+        self.page_count = page_count
+        lay = QVBoxLayout(self)
+        box = QGroupBox("How to split")
+        bl = QVBoxLayout(box)
+        self.by_chunk = QRadioButton("Into chunks of")
+        self.by_pages = QRadioButton("Into files with these pages:")
+        self.single = QRadioButton("One PDF per page")
+        self.by_chunk.setChecked(True)
+        chunk_row = QHBoxLayout()
+        chunk_row.addWidget(self.by_chunk)
+        self.chunk_size = QSpinBox()
+        self.chunk_size.setRange(1, max(1, page_count))
+        self.chunk_size.setValue(min(10, page_count))
+        chunk_row.addWidget(self.chunk_size)
+        chunk_row.addWidget(QLabel("page(s) each"))
+        chunk_row.addStretch(1)
+        bl.addLayout(chunk_row)
+        rng_row = QHBoxLayout()
+        rng_row.addWidget(self.by_pages)
+        self.ranges_edit = QLineEdit()
+        self.ranges_edit.setPlaceholderText("e.g.  1-5, 6-10, 11-20")
+        self.ranges_edit.textChanged.connect(lambda _: self.by_pages.setChecked(True))
+        rng_row.addWidget(self.ranges_edit, 1)
+        bl.addLayout(rng_row)
+        bl.addWidget(self.single)
+        lay.addWidget(box)
+        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok
+                                   | QDialogButtonBox.StandardButton.Cancel)
+        buttons.accepted.connect(self._maybe_accept)
+        buttons.rejected.connect(self.reject)
+        lay.addWidget(buttons)
+
+    def _maybe_accept(self):
+        if self.by_pages.isChecked():
+            ranges = self.ranges()
+            if not ranges:
+                QMessageBox.warning(self, "Split PDF",
+                                    "Please enter page ranges like  1-5, 6-10")
+                return
+        self.accept()
+
+    def mode(self):
+        if self.by_chunk.isChecked():
+            return "chunk"
+        if self.by_pages.isChecked():
+            return "ranges"
+        return "single"
+
+    def chunk(self):
+        return self.chunk_size.value()
+
+    def ranges(self):
+        out = []
+        for piece in self.ranges_edit.text().split(","):
+            m = _RANGE_TOKEN.match(piece)
+            if not m:
+                return []
+            a = int(m.group(1))
+            b = int(m.group(2)) if m.group(2) else a
+            if b < a:
+                a, b = b, a
+            if 1 <= a <= self.page_count and 1 <= b <= self.page_count:
+                out.append((a, b))
+        return out
+
+
+# ---------------------------------------------------------------------------
+# Export Pages as Images dialog
+# ---------------------------------------------------------------------------
+class ExportImagesDialog(QDialog):
+    def __init__(self, ctx, parent=None):
+        super().__init__(parent)
+        self.ctx = ctx
+        self.setWindowTitle("Export Pages as Images")
+        self.setMinimumWidth(380)
+        lay = QVBoxLayout(self)
+        self.range_widget = PageRangeWidget(ctx.count, _current_page(parent),
+                                            "Pages to export")
+        lay.addWidget(self.range_widget)
+        opts = QGroupBox("Image settings")
+        gl = QGridLayout(opts)
+        gl.addWidget(QLabel("Format:"), 0, 0)
+        self.fmt = QComboBox()
+        self.fmt.addItems(["PNG", "JPG"])
+        gl.addWidget(self.fmt, 0, 1)
+        gl.addWidget(QLabel("Resolution:"), 1, 0)
+        self.dpi = QComboBox()
+        self.dpi.addItems(["72 dpi (screen)", "150 dpi", "200 dpi",
+                           "300 dpi (print)", "600 dpi (high)"])
+        self.dpi.setCurrentIndex(2)
+        gl.addWidget(self.dpi, 1, 1)
+        lay.addWidget(opts)
+        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok
+                                   | QDialogButtonBox.StandardButton.Cancel)
+        buttons.accepted.connect(self.accept)
+        buttons.rejected.connect(self.reject)
+        lay.addWidget(buttons)
+
+    def selected_format(self):
+        return self.fmt.currentText().lower()
+
+    def selected_dpi(self):
+        return [72, 150, 200, 300, 600][self.dpi.currentIndex()]
+
+
+# ---------------------------------------------------------------------------
+# Images to PDF dialog
+# ---------------------------------------------------------------------------
+PAGE_SIZE_CHOICES = [
+    ("Match image size", None),
+    ("A4 portrait", (595, 842)),
+    ("A4 landscape", (842, 595)),
+    ("A3 portrait", (842, 1191)),
+    ("A3 landscape", (1191, 842)),
+    ("Letter portrait", (612, 792)),
+    ("Letter landscape", (792, 612)),
+]
+
+
+class ImagesToPdfDialog(QDialog):
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setWindowTitle("Create PDF from Images")
+        self.resize(560, 460)
+        lay = QVBoxLayout(self)
+        lay.addWidget(QLabel("Images (one page each, in order):"))
+        self.list = QListWidget()
+        self.list.setSelectionMode(QListWidget.SelectionMode.ExtendedSelection)
+        lay.addWidget(self.list, 1)
+        btn_row = QHBoxLayout()
+        add_btn = QPushButton("Add Images...")
+        add_btn.clicked.connect(self._add_images)
+        rm_btn = QPushButton("Remove")
+        rm_btn.clicked.connect(self._remove)
+        up_btn = QPushButton("Move Up")
+        up_btn.clicked.connect(lambda: self._move(-1))
+        dn_btn = QPushButton("Move Down")
+        dn_btn.clicked.connect(lambda: self._move(+1))
+        btn_row.addWidget(add_btn)
+        btn_row.addWidget(rm_btn)
+        btn_row.addWidget(up_btn)
+        btn_row.addWidget(dn_btn)
+        btn_row.addStretch(1)
+        lay.addLayout(btn_row)
+        opts = QGroupBox("Page settings")
+        gl = QGridLayout(opts)
+        gl.addWidget(QLabel("Page size:"), 0, 0)
+        self.size = QComboBox()
+        for name, _ in PAGE_SIZE_CHOICES:
+            self.size.addItem(name)
+        gl.addWidget(self.size, 0, 1)
+        gl.addWidget(QLabel("Margin (mm):"), 1, 0)
+        self.margin = QDoubleSpinBox()
+        self.margin.setRange(0, 50)
+        self.margin.setDecimals(1)
+        self.margin.setValue(0.0)
+        gl.addWidget(self.margin, 1, 1)
+        lay.addWidget(opts)
+        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok
+                                   | QDialogButtonBox.StandardButton.Cancel)
+        buttons.button(QDialogButtonBox.StandardButton.Ok).setText("Create PDF...")
+        buttons.accepted.connect(self.accept)
+        buttons.rejected.connect(self.reject)
+        lay.addWidget(buttons)
+
+    def _add_images(self):
+        paths, _ = QFileDialog.getOpenFileNames(
+            self, "Add images", "",
+            "Images (*.png *.jpg *.jpeg *.bmp *.gif *.tif *.tiff *.webp)")
+        for p in paths:
+            it = QListWidgetItem(os.path.basename(p))
+            it.setToolTip(p)
+            it.setData(Qt.ItemDataRole.UserRole, p)
+            self.list.addItem(it)
+
+    def _remove(self):
+        for it in self.list.selectedItems():
+            self.list.takeItem(self.list.row(it))
+
+    def _move(self, d):
+        rows = sorted((self.list.row(i) for i in self.list.selectedItems()),
+                      reverse=(d > 0))
+        for r in rows:
+            nr = r + d
+            if 0 <= nr < self.list.count():
+                it = self.list.takeItem(r)
+                self.list.insertItem(nr, it)
+                it.setSelected(True)
+
+    def paths(self):
+        return [self.list.item(i).data(Qt.ItemDataRole.UserRole)
+                for i in range(self.list.count())]
+
+    def page_size(self):
+        return PAGE_SIZE_CHOICES[self.size.currentIndex()][1]
+
+    def margin_mm(self):
+        return self.margin.value()
+
+
+# ---------------------------------------------------------------------------
+# small helpers
+# ---------------------------------------------------------------------------
+def _current_page(parent):
+    """Try to find the current page from the MainWindow in parent chain."""
+    try:
+        w = parent
+        while w is not None:
+            if hasattr(w, "active_view"):
+                v = w.active_view()
+                if v is not None:
+                    return v.cur_page
+            w = w.parent()
+    except Exception:
+        pass
+    return 0
+
+
+def prompt_overwrite(parent, path):
+    if not os.path.exists(path):
+        return True
+    ret = QMessageBox.question(parent, "File Exists",
+                               "%s already exists.\nOverwrite?" % os.path.basename(path),
+                               QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No)
+    return ret == QMessageBox.StandardButton.Yes
+
+
+def pretty_bytes(n):
+    for unit, k in (("GB", 1024**3), ("MB", 1024**2), ("KB", 1024)):
+        if n >= k:
+            return "%.2f %s" % (n / k, unit)
+    return "%d B" % n

@@ -1,13 +1,23 @@
 """An open document as seen by the main process."""
 import os
 import itertools
+import tempfile
 from collections import OrderedDict
+
+from PySide6.QtCore import QObject, Signal
 
 from .worker import fitz
 from .annotations import UndoStack, export_to_pdf
 
 FILE_TYPES = {".pdf": "pdf", ".xps": "xps", ".oxps": "xps", ".epub": "epub",
               ".cbz": "cbz", ".fb2": "fb2", ".mobi": "mobi"}
+
+
+class DocBus(QObject):
+    """A tiny signal hub attached to a DocContext (which can't be QObject
+    because it's used from worker-side code paths too)."""
+    pagesChanged = Signal()           # page count / order / rotation changed
+    formValueChanged = Signal(int)    # form widget value changed on page pno
 
 PAPER_SIZES = [("A0", 841, 1189), ("A1", 594, 841), ("A2", 420, 594), ("A3", 297, 420),
                ("A4", 210, 297), ("A5", 148, 210), ("Letter", 215.9, 279.4),
@@ -43,6 +53,14 @@ class DocContext:
         self.annotations = []
         self.undo = UndoStack()
         self.dirty = False
+        # Worker processes re-open the file from disk, so when pages are
+        # reordered / inserted / deleted we flush the doc to a temp file and
+        # point working_path at it. working_path is what the pool reads;
+        # self.path stays the user's original file (where Save writes to).
+        self.working_path = self.path
+        self._temp_path = None
+        self.pool = None
+        self.bus = DocBus()
 
     @property
     def needs_password(self):
@@ -63,10 +81,53 @@ class DocContext:
             self.sizes.append((r.width, r.height))
 
     def job(self, **kw):
-        base = {"doc_id": self.doc_id, "path": self.path,
+        base = {"doc_id": self.doc_id, "path": self.working_path,
                 "password": self.password, "filetype": self.filetype}
         base.update(kw)
         return base
+
+    def apply_working(self):
+        """After any page-level mutation, flush the in-memory doc to disk so
+        that worker processes (which re-open from path) see the new content,
+        then advance doc_id and invalidate caches."""
+        old_id = self.doc_id
+        # Advance doc_id first so stale in-flight jobs for old_id are dropped
+        self.doc_id = "%s#%d" % (self.path, next(DocContext._ids))
+        # Recompute sizes and count
+        self.count = self.doc.page_count
+        self.sizes = []
+        for i in range(self.count):
+            r = self.doc.load_page(i).rect
+            self.sizes.append((r.width, r.height))
+        # Clear per-page caches (words, links) - page numbers may now point
+        # elsewhere
+        self._words.clear()
+        self._links.clear()
+        # Write doc to a temp file for workers to read
+        try:
+            if self._temp_path and os.path.exists(self._temp_path):
+                try:
+                    os.remove(self._temp_path)
+                except OSError:
+                    pass
+            fd, self._temp_path = tempfile.mkstemp(suffix=".pdf", prefix="pdfv_")
+            os.close(fd)
+            self.doc.save(self._temp_path, garbage=0, deflate=True)
+            self.working_path = self._temp_path
+        except Exception as e:
+            print("apply_working write failed:", e)
+            self.working_path = self.path
+        # Re-register in pool so workers refresh
+        if self.pool is not None:
+            try:
+                self.pool.close_doc(old_id)
+            except Exception:
+                pass
+            try:
+                self.pool.register_doc(self.doc_id, self.doc)
+            except Exception:
+                pass
+        self.bus.pagesChanged.emit()
 
     # ---- per-page text and links (in displayed-page coordinates) -----------
     def words(self, pno):
@@ -145,3 +206,8 @@ class DocContext:
             self.doc.close()
         except Exception:
             pass
+        if self._temp_path and os.path.exists(self._temp_path):
+            try:
+                os.remove(self._temp_path)
+            except OSError:
+                pass

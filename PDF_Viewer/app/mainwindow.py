@@ -17,6 +17,8 @@ from .pool import RenderPool
 from .worker import fitz
 from . import annotations as annots
 from .annotations import COLORS, STAMPS
+from . import page_ops
+from . import dialogs
 
 APP_NAME = "PDF_Viewer"
 VERSION = "1.0"
@@ -285,6 +287,38 @@ class MainWindow(QMainWindow):
         self.a_xpframe.setChecked(self.settings.get("xp_frame", True))
         self.a_keys = A("&Keyboard Shortcuts", self.show_keys, "F1")
         self.a_about = A("&About %s" % APP_NAME, self.show_about)
+        # ---- Phase 3: page operations ----
+        self.a_insert_before = A("Insert Blank Page &Before Current",
+                                 self._insert_before, "Ctrl+Shift+I", "insert_before")
+        self.a_insert_after  = A("Insert Blank Page &After Current",
+                                 self._insert_after, None, "insert_after")
+        self.a_delete_page   = A("&Delete Current Page",
+                                 self._delete_current, None, "delete_page")
+        self.a_duplicate_page = A("Du&plicate Current Page",
+                                  self._duplicate_current, None, "duplicate_page")
+        self.a_rot_cw_page   = A("Rotate Current Page &Clockwise (permanent)",
+                                 self._rotate_current_cw, None, "rotate_cw_page")
+        self.a_rot_ccw_page  = A("Rotate Current Page Counter-Clock&wise (permanent)",
+                                 self._rotate_current_ccw, None, "rotate_ccw_page")
+        self.a_extract       = A("&Extract Pages...",
+                                 self._extract_dialog, None, "extract")
+        self.a_reverse_order = A("Re&verse Page Order",
+                                 self._reverse_pages, None)
+        # ---- File-menu additions ----
+        self.a_combine       = A("C&ombine PDFs...",
+                                 self._combine_dialog, None, "combine")
+        self.a_split         = A("&Split PDF...",
+                                 self._split_dialog, None, "split")
+        self.a_compress      = A("Co&mpress PDF...",
+                                 self._compress_dialog, None, "compress")
+        self.a_images_to_pdf = A("Create PDF from &Images...",
+                                 self._images_to_pdf_dialog, None, "images_to_pdf")
+        self.a_export_images = A("E&xport Pages as Images...",
+                                 self._export_images_dialog, None, "export_image")
+        self.a_forms = A("Highlight &Form Fields", self._toggle_forms,
+                         None, "form", True,
+                         tip="Shade fillable form fields in light blue")
+        self.a_forms.setChecked(self.settings.get("show_forms", True))
         self.doc_actions = [self.a_reload, self.a_close, self.a_print, self.a_props, self.a_selall,
                             self.a_find, self.a_zin, self.a_zout, self.a_actual, self.a_fitpage,
                             self.a_fitwidth, self.a_single, self.a_cont, self.a_facing, self.a_rot_cw,
@@ -294,7 +328,11 @@ class MainWindow(QMainWindow):
                             self.a_highlight, self.a_underline, self.a_strike, self.a_note,
                             self.a_typewriter, self.a_pen, self.a_line, self.a_arrow,
                             self.a_rect_shape, self.a_ellipse, self.a_cloud, self.a_stamp,
-                            self.a_save, self.a_save_as, self.a_flatten]
+                            self.a_save, self.a_save_as, self.a_flatten,
+                            self.a_insert_before, self.a_insert_after, self.a_delete_page,
+                            self.a_duplicate_page, self.a_rot_cw_page, self.a_rot_ccw_page,
+                            self.a_extract, self.a_reverse_order, self.a_split,
+                            self.a_compress, self.a_export_images]
         self.markup_tool_actions = {
             "highlight": self.a_highlight, "underline": self.a_underline,
             "strikeout": self.a_strike, "note": self.a_note,
@@ -320,6 +358,15 @@ class MainWindow(QMainWindow):
         m.addAction(self.a_save_as)
         m.addAction(self.a_flatten)
         m.addSeparator()
+        cm = m.addMenu(icons.icon("combine"), "&Create / Combine")
+        cm.addAction(self.a_combine)
+        cm.addAction(self.a_images_to_pdf)
+        em = m.addMenu(icons.icon("extract"), "&Export")
+        em.addAction(self.a_extract)
+        em.addAction(self.a_export_images)
+        em.addAction(self.a_split)
+        m.addAction(self.a_compress)
+        m.addSeparator()
         m.addAction(self.a_print)
         m.addSeparator()
         m.addAction(self.a_props)
@@ -336,6 +383,13 @@ class MainWindow(QMainWindow):
                   self.a_rect_shape, self.a_ellipse, self.a_cloud, None,
                   self.a_stamp):
             m.addSeparator() if a is None else m.addAction(a)
+        m = mb.addMenu("&Document")
+        for a in (self.a_insert_before, self.a_insert_after,
+                  self.a_duplicate_page, None,
+                  self.a_rot_cw_page, self.a_rot_ccw_page, None,
+                  self.a_delete_page, self.a_extract, None,
+                  self.a_reverse_order):
+            m.addSeparator() if a is None else m.addAction(a)
         m = mb.addMenu("&View")
         for a in (self.a_zin, self.a_zout, self.a_actual, self.a_fitpage, self.a_fitwidth, None,
                   self.a_single, self.a_cont, self.a_facing, None, self.a_rot_cw, self.a_rot_ccw, None):
@@ -347,7 +401,8 @@ class MainWindow(QMainWindow):
         for a in (self.a_first, self.a_prev, self.a_next, self.a_last, None, self.a_goto, None,
                   self.a_back, self.a_fwd):
             nm.addSeparator() if a is None else nm.addAction(a)
-        for a in (None, self.a_sidebar, self.a_full, self.a_present, None, self.a_xpframe):
+        for a in (None, self.a_sidebar, self.a_forms, self.a_full, self.a_present,
+                  None, self.a_xpframe):
             m.addSeparator() if a is None else m.addAction(a)
         m = mb.addMenu("&Help")
         m.addAction(self.a_keys)
@@ -397,6 +452,33 @@ class MainWindow(QMainWindow):
         tb.addAction(self.a_hand)
         tb.addAction(self.a_zbox)
         tb.addSeparator()
+        tb.addAction(self.a_rot_ccw)
+        tb.addAction(self.a_rot_cw)
+        tb.addSeparator()
+        tb.addAction(self.a_sidebar)
+        tb.addAction(self.a_present)
+        stretch1 = QWidget()
+        stretch1.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
+        tb.addWidget(stretch1)
+        self.search_edit = QLineEdit()
+        self.search_edit.setPlaceholderText("Find in document")
+        self.search_edit.setFixedWidth(170)
+        self.search_edit.setClearButtonEnabled(True)
+        self.search_edit.returnPressed.connect(lambda: self.find(self.search_edit.text()))
+        tb.addWidget(self.search_edit)
+        go = QAction(icons.icon("search"), "Find", self)
+        go.setToolTip("Find (Enter)")
+        go.triggered.connect(lambda: self.find(self.search_edit.text()))
+        tb.addAction(go)
+        tb.addWidget(self._spacer(4))
+
+        # ---- second row: markup and page operations ----
+        self.addToolBarBreak()
+        tb = QToolBar("Markup and Pages")
+        tb.setMovable(False)
+        tb.setIconSize(QSize(24, 24))
+        tb.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonIconOnly)
+        self.addToolBar(tb)
         # Markup section
         tb.addAction(self.a_highlight)
         tb.addAction(self.a_underline)
@@ -438,25 +520,20 @@ class MainWindow(QMainWindow):
         tb.addAction(self.a_redo)
         tb.addAction(self.a_delete_annot)
         tb.addSeparator()
-        tb.addAction(self.a_rot_ccw)
-        tb.addAction(self.a_rot_cw)
+        # Page operations section
+        tb.addAction(self.a_insert_after)
+        tb.addAction(self.a_duplicate_page)
+        tb.addAction(self.a_rot_cw_page)
+        tb.addAction(self.a_delete_page)
+        tb.addAction(self.a_extract)
         tb.addSeparator()
-        tb.addAction(self.a_sidebar)
-        tb.addAction(self.a_present)
-        stretch = QWidget()
-        stretch.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
-        tb.addWidget(stretch)
-        self.search_edit = QLineEdit()
-        self.search_edit.setPlaceholderText("Find in document")
-        self.search_edit.setFixedWidth(170)
-        self.search_edit.setClearButtonEnabled(True)
-        self.search_edit.returnPressed.connect(lambda: self.find(self.search_edit.text()))
-        tb.addWidget(self.search_edit)
-        go = QAction(icons.icon("search"), "Find", self)
-        go.setToolTip("Find (Enter)")
-        go.triggered.connect(lambda: self.find(self.search_edit.text()))
-        tb.addAction(go)
+        tb.addAction(self.a_combine)
+        tb.addAction(self.a_split)
+        tb.addAction(self.a_export_images)
         tb.addWidget(self._spacer(4))
+        stretch2 = QWidget()
+        stretch2.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
+        tb.addWidget(stretch2)
 
     def _spacer(self, w):
         s = QWidget()
@@ -548,6 +625,269 @@ class MainWindow(QMainWindow):
         except Exception as e:
             QMessageBox.warning(self.window(), APP_NAME,
                                 "Could not flatten: %s" % e)
+
+    # ======================================================================
+    # Phase 3 — page operations
+    # ======================================================================
+    def active_view(self):
+        return self.view()
+
+    def _ctx(self):
+        t = self.tab()
+        return t.ctx if t else None
+
+    def _current_page(self):
+        v = self.view()
+        return v.cur_page if v else 0
+
+    def _insert_before(self):
+        ctx = self._ctx()
+        if not ctx: return
+        page_ops.insert_blank(ctx, self._current_page() - 1)
+        self.st_msg.setText("Inserted blank page")
+
+    def _insert_after(self):
+        ctx = self._ctx()
+        if not ctx: return
+        page_ops.insert_blank(ctx, self._current_page())
+        self.st_msg.setText("Inserted blank page")
+
+    def _delete_current(self):
+        ctx = self._ctx()
+        if not ctx: return
+        if ctx.count <= 1:
+            QMessageBox.warning(self.window(), APP_NAME, "You can't delete the only page.")
+            return
+        pno = self._current_page()
+        ret = QMessageBox.question(self.window(), APP_NAME,
+                                   "Delete page %d from this document?" % (pno + 1),
+                                   QMessageBox.StandardButton.Yes
+                                   | QMessageBox.StandardButton.No)
+        if ret != QMessageBox.StandardButton.Yes:
+            return
+        page_ops.delete_pages(ctx, [pno])
+        self.st_msg.setText("Deleted page")
+
+    def _duplicate_current(self):
+        ctx = self._ctx()
+        if not ctx: return
+        page_ops.duplicate_page(ctx, self._current_page())
+        self.st_msg.setText("Duplicated page")
+
+    def _rotate_current_cw(self):
+        ctx = self._ctx()
+        if not ctx: return
+        page_ops.rotate_pages(ctx, [self._current_page()], 90)
+        self.st_msg.setText("Rotated page clockwise")
+
+    def _rotate_current_ccw(self):
+        ctx = self._ctx()
+        if not ctx: return
+        page_ops.rotate_pages(ctx, [self._current_page()], -90)
+        self.st_msg.setText("Rotated page counter-clockwise")
+
+    def _reverse_pages(self):
+        ctx = self._ctx()
+        if not ctx or ctx.count < 2: return
+        ret = QMessageBox.question(self.window(), APP_NAME,
+                                   "Reverse the order of all %d pages?" % ctx.count,
+                                   QMessageBox.StandardButton.Yes
+                                   | QMessageBox.StandardButton.No)
+        if ret != QMessageBox.StandardButton.Yes:
+            return
+        page_ops.reorder_pages(ctx, list(range(ctx.count - 1, -1, -1)))
+        self.st_msg.setText("Reversed page order")
+
+    def _extract_dialog(self):
+        ctx = self._ctx()
+        if not ctx: return
+        dlg = dialogs.ExtractDialog(ctx, parent=self.window())
+        if dlg.exec() != QDialog.DialogCode.Accepted:
+            return
+        pages = dlg.range_widget.selected_pages()
+        if pages is None:
+            QMessageBox.warning(self.window(), APP_NAME,
+                                "The page range is not valid.")
+            return
+        if not pages:
+            return
+        each = dlg.each_page.isChecked()
+        delete_after = dlg.delete_after.isChecked()
+        if each:
+            d = QFileDialog.getExistingDirectory(self.window(), "Choose folder for extracted files")
+            if not d: return
+            stem = os.path.splitext(ctx.name)[0]
+            n = 0
+            for p in pages:
+                out = os.path.join(d, "%s_p%03d.pdf" % (stem, p + 1))
+                page_ops.extract_pages_to(ctx, [p], out)
+                n += 1
+            QMessageBox.information(self.window(), APP_NAME,
+                                    "Extracted %d page%s to\n%s" %
+                                    (n, "s" if n > 1 else "", d))
+        else:
+            default = os.path.splitext(ctx.path)[0] + "_pages.pdf"
+            path, _ = QFileDialog.getSaveFileName(self.window(), "Extract Pages",
+                                                  default, "PDF files (*.pdf)")
+            if not path: return
+            if not path.lower().endswith(".pdf"): path += ".pdf"
+            n = page_ops.extract_pages_to(ctx, pages, path)
+            QMessageBox.information(self.window(), APP_NAME,
+                                    "Extracted %d page%s to\n%s" %
+                                    (n, "s" if n > 1 else "", path))
+        if delete_after and len(pages) < ctx.count:
+            page_ops.delete_pages(ctx, pages)
+            self.st_msg.setText("Extracted and removed pages")
+
+    def _combine_dialog(self):
+        initial = []
+        t = self.tab()
+        if t:
+            initial.append(t.ctx.path)
+        dlg = dialogs.CombineDialog(initial_paths=initial, parent=self.window())
+        if dlg.exec() != QDialog.DialogCode.Accepted:
+            return
+        paths = dlg.paths()
+        if len(paths) < 2:
+            QMessageBox.warning(self.window(), APP_NAME,
+                                "Add at least two PDFs to combine.")
+            return
+        default = os.path.splitext(paths[0])[0] + "_combined.pdf"
+        out, _ = QFileDialog.getSaveFileName(self.window(), "Save combined PDF",
+                                              default, "PDF files (*.pdf)")
+        if not out: return
+        if not out.lower().endswith(".pdf"): out += ".pdf"
+        prog = QProgressDialog("Combining PDFs...", "Cancel", 0, len(paths), self.window())
+        prog.setWindowModality(Qt.WindowModality.WindowModal)
+        prog.show()
+        def cb(i, n):
+            prog.setValue(i)
+            QApplication.processEvents()
+        n = page_ops.merge_pdfs(paths, out, progress_cb=cb)
+        prog.close()
+        if n:
+            ret = QMessageBox.information(self.window(), APP_NAME,
+                                          "Combined %d PDF%s into\n%s\n\nOpen it now?" %
+                                          (n, "s" if n > 1 else "", out),
+                                          QMessageBox.StandardButton.Yes
+                                          | QMessageBox.StandardButton.No)
+            if ret == QMessageBox.StandardButton.Yes:
+                self.open_file(out)
+        else:
+            QMessageBox.warning(self.window(), APP_NAME,
+                                "No files could be combined (all were protected or invalid).")
+
+    def _split_dialog(self):
+        ctx = self._ctx()
+        t = self.tab()
+        if not (ctx and t): return
+        dlg = dialogs.SplitDialog(ctx.count, parent=self.window())
+        if dlg.exec() != QDialog.DialogCode.Accepted:
+            return
+        out_dir = QFileDialog.getExistingDirectory(self.window(),
+                                                    "Choose folder for split files")
+        if not out_dir: return
+        mode = dlg.mode()
+        try:
+            if mode == "chunk":
+                outputs = page_ops.split_pdf(ctx.working_path, out_dir, dlg.chunk())
+            elif mode == "single":
+                outputs = page_ops.split_pdf(ctx.working_path, out_dir, 1)
+            else:
+                outputs = page_ops.split_by_ranges(ctx.working_path, out_dir, dlg.ranges())
+        except Exception as e:
+            QMessageBox.warning(self.window(), APP_NAME, "Could not split: %s" % e)
+            return
+        QMessageBox.information(self.window(), APP_NAME,
+                                "Created %d file%s in\n%s" %
+                                (len(outputs), "s" if len(outputs) != 1 else "",
+                                 out_dir))
+
+    def _compress_dialog(self):
+        path, _ = QFileDialog.getOpenFileName(self.window(), "Choose PDF to compress",
+                                                self._ctx().path if self._ctx() else "",
+                                                "PDF files (*.pdf)")
+        if not path: return
+        default = os.path.splitext(path)[0] + "_compressed.pdf"
+        out, _ = QFileDialog.getSaveFileName(self.window(), "Save compressed PDF",
+                                              default, "PDF files (*.pdf)")
+        if not out: return
+        if not out.lower().endswith(".pdf"): out += ".pdf"
+        try:
+            orig_size = os.path.getsize(path)
+            new_size = page_ops.compress_pdf(path, out)
+            saved = orig_size - new_size
+            pct = (saved / orig_size * 100.0) if orig_size else 0
+            QMessageBox.information(self.window(), APP_NAME,
+                                    "Compressed:\n\nBefore: %s\nAfter: %s\nSaved: %s (%.1f%%)" %
+                                    (dialogs.pretty_bytes(orig_size),
+                                     dialogs.pretty_bytes(new_size),
+                                     dialogs.pretty_bytes(max(0, saved)), pct))
+        except Exception as e:
+            QMessageBox.warning(self.window(), APP_NAME, "Could not compress: %s" % e)
+
+    def _images_to_pdf_dialog(self):
+        dlg = dialogs.ImagesToPdfDialog(parent=self.window())
+        if dlg.exec() != QDialog.DialogCode.Accepted:
+            return
+        paths = dlg.paths()
+        if not paths:
+            QMessageBox.warning(self.window(), APP_NAME, "Add at least one image.")
+            return
+        default = os.path.splitext(paths[0])[0] + ".pdf"
+        out, _ = QFileDialog.getSaveFileName(self.window(), "Save PDF",
+                                              default, "PDF files (*.pdf)")
+        if not out: return
+        if not out.lower().endswith(".pdf"): out += ".pdf"
+        try:
+            n = page_ops.images_to_pdf(paths, out,
+                                       page_size=dlg.page_size(),
+                                       margin_mm=dlg.margin_mm())
+        except Exception as e:
+            QMessageBox.warning(self.window(), APP_NAME, "Could not create PDF: %s" % e)
+            return
+        if n:
+            ret = QMessageBox.information(self.window(), APP_NAME,
+                                          "Created PDF with %d page%s\n\nOpen it now?" %
+                                          (n, "s" if n > 1 else ""),
+                                          QMessageBox.StandardButton.Yes
+                                          | QMessageBox.StandardButton.No)
+            if ret == QMessageBox.StandardButton.Yes:
+                self.open_file(out)
+
+    def _toggle_forms(self):
+        on = self.a_forms.isChecked()
+        self.settings.set("show_forms", on)
+        for i in range(self.tabs.count()):
+            t = self.tabs.widget(i)
+            if isinstance(t, DocTab):
+                t.view.show_forms = on
+                t.view.viewport().update()
+
+    def _export_images_dialog(self):
+        ctx = self._ctx()
+        if not ctx: return
+        dlg = dialogs.ExportImagesDialog(ctx, parent=self.window())
+        if dlg.exec() != QDialog.DialogCode.Accepted:
+            return
+        pages = dlg.range_widget.selected_pages()
+        if pages is None:
+            QMessageBox.warning(self.window(), APP_NAME, "The page range is not valid.")
+            return
+        if not pages: return
+        out_dir = QFileDialog.getExistingDirectory(self.window(),
+                                                    "Choose folder for images")
+        if not out_dir: return
+        try:
+            outputs = page_ops.export_pages_as_images(
+                ctx, pages, out_dir, dpi=dlg.selected_dpi(), fmt=dlg.selected_format())
+        except Exception as e:
+            QMessageBox.warning(self.window(), APP_NAME, "Could not export: %s" % e)
+            return
+        QMessageBox.information(self.window(), APP_NAME,
+                                "Saved %d image%s to\n%s" %
+                                (len(outputs), "s" if len(outputs) != 1 else "",
+                                 out_dir))
 
     def undo_annot(self):
         v = self.view()
@@ -663,6 +1003,7 @@ class MainWindow(QMainWindow):
             QMessageBox.warning(self.window(), APP_NAME, "This document has no pages.")
             ctx.close()
             return
+        ctx.pool = self.pool  # used by apply_working() after page edits
         tab = DocTab(ctx, self.pool)
         tab.set_sidebar(self.sidebar_on)
         self._wire(tab)
@@ -686,6 +1027,7 @@ class MainWindow(QMainWindow):
     def _wire(self, tab):
         v = tab.view
         v.context_actions = self.context_actions
+        v.show_forms = self.settings.get("show_forms", True)
         cur = lambda: self.tab() is tab
         v.pageChanged.connect(lambda _: cur() and self._update_ui())
         v.zoomChanged.connect(lambda _: cur() and self._update_ui())
@@ -970,23 +1312,62 @@ class MainWindow(QMainWindow):
         dlg.exec()
 
     def show_keys(self):
-        rows = [("Ctrl+O", "Open"), ("Ctrl+W", "Close document"), ("F5", "Reload from disk"),
-                ("Ctrl+P", "Print"), ("Ctrl+D", "Document properties"), ("Ctrl+C", "Copy selected text"),
-                ("Ctrl+A", "Select all text"), ("Ctrl+F", "Find"), ("F3 / Shift+F3", "Next / previous match"),
-                ("Ctrl + mouse wheel", "Zoom at the mouse"), ("Ctrl+= / Ctrl+-", "Zoom in / out"),
-                ("Ctrl+0", "Fit page"), ("Ctrl+1", "Actual size"), ("Ctrl+2", "Fit width"),
+        sections = [
+            ("File", [
+                ("Ctrl+O", "Open"), ("Ctrl+W", "Close document"),
+                ("F5", "Reload from disk"), ("Ctrl+S", "Save"),
+                ("Ctrl+Shift+S", "Save As"), ("Ctrl+P", "Print"),
+                ("Ctrl+D", "Document properties"),
+            ]),
+            ("Edit and find", [
+                ("Ctrl+Z / Ctrl+Y", "Undo / redo"),
+                ("Ctrl+C", "Copy selected text"), ("Ctrl+A", "Select all text"),
+                ("Ctrl+F", "Find"), ("F3 / Shift+F3", "Next / previous match"),
+                ("Delete", "Delete the selected markup"),
+            ]),
+            ("Markup tools", [
+                ("Ctrl+H", "Highlight selected text"),
+                ("Ctrl+U", "Underline selected text"),
+                ("Ctrl+Shift+K", "Strikethrough selected text"),
+                ("N", "Sticky note"), ("T", "Text box"), ("P", "Pen (freehand)"),
+                ("C", "Revision cloud"),
+                ("Enter / double-click", "Finish a cloud outline"),
+            ]),
+            ("Pages", [
+                ("Ctrl+Shift+I", "Insert blank page before current"),
+                ("Drag a thumbnail", "Move a page to a new position"),
+                ("Right-click a thumbnail", "Insert, rotate, duplicate, extract, delete"),
+                ("Delete (in Pages panel)", "Delete the selected pages"),
+                ("Ctrl+click thumbnails", "Select several pages at once"),
+            ]),
+            ("Zoom and layout", [
+                ("Ctrl + mouse wheel", "Zoom at the mouse"),
+                ("Ctrl+= / Ctrl+-", "Zoom in / out"), ("Ctrl+0", "Fit page"),
+                ("Ctrl+1", "Actual size"), ("Ctrl+2", "Fit width"),
                 ("Ctrl+4 / 5 / 6", "Single / continuous / two-page"),
-                ("Ctrl+Shift+= / -", "Rotate view"), ("V / H / Z", "Select / hand / marquee zoom"),
+                ("Ctrl+Shift+= / -", "Rotate the view (does not change the file)"),
+                ("V / H / Z", "Select / hand / marquee zoom"),
                 ("Middle mouse drag", "Move the page with any tool"),
+            ]),
+            ("Navigation", [
                 ("Left / Right, Home / End", "Previous / next, first / last page"),
-                ("Ctrl+Shift+N", "Go to page"), ("Alt+Left / Alt+Right", "Back / forward"),
-                ("F4", "Pages panel"), ("F11", "Full screen"), ("Ctrl+L", "Presentation mode (Esc to leave)"),
-                ("Ctrl+Tab", "Next document")]
-        html = "<table cellspacing=0 cellpadding=3>" + "".join(
-            "<tr><td><b>%s</b></td><td>&nbsp;&nbsp;%s</td></tr>" % r for r in rows) + "</table>"
+                ("Ctrl+Shift+N", "Go to page"),
+                ("Alt+Left / Alt+Right", "Back / forward"),
+                ("F4", "Pages panel"), ("F11", "Full screen"),
+                ("Ctrl+L", "Presentation mode (Esc to leave)"),
+                ("Ctrl+Tab", "Next document"),
+            ]),
+        ]
+        parts = []
+        for title, rows in sections:
+            parts.append("<p style='margin:10px 0 2px 0'><b>%s</b></p>" % title)
+            parts.append("<table cellspacing=0 cellpadding=3>" + "".join(
+                "<tr><td><b>%s</b></td><td>&nbsp;&nbsp;%s</td></tr>" % r
+                for r in rows) + "</table>")
+        html = "".join(parts)
         dlg = QDialog(self.window())
         dlg.setWindowTitle("Keyboard Shortcuts")
-        dlg.resize(420, 520)
+        dlg.resize(460, 620)
         lay = QVBoxLayout(dlg)
         tb = QTextBrowser()
         tb.setHtml(html)

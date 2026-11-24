@@ -629,3 +629,213 @@ PAINTERS.update({
     "comments_tab": d_comments, "delete_annot": d_delete_annot,
     "flatten": d_flatten,
 })
+
+
+# ========================================================================
+# Page operation icons (Phase 3)
+# ========================================================================
+def _mini_page(p, x, y, w, h, fill="#FFFFFF", border="#5A5A5A", fold=3):
+    """Draw a small page outline at (x,y) with size (w,h)."""
+    p.setPen(pen(border, 0.9))
+    p.setBrush(C(fill))
+    path = QPainterPath()
+    path.moveTo(x, y)
+    path.lineTo(x + w - fold, y)
+    path.lineTo(x + w, y + fold)
+    path.lineTo(x + w, y + h)
+    path.lineTo(x, y + h)
+    path.closeSubpath()
+    p.drawPath(path)
+    p.setBrush(C("#ECE9D8"))
+    p.drawPolygon(poly((x + w - fold, y), (x + w, y + fold), (x + w - fold, y + fold)))
+
+
+def _plus(p, cx, cy, size, col="#1C7A1C"):
+    p.setPen(pen(col, 2.2, Qt.PenCapStyle.RoundCap))
+    p.drawLine(QPointF(cx - size, cy), QPointF(cx + size, cy))
+    p.drawLine(QPointF(cx, cy - size), QPointF(cx, cy + size))
+
+
+def _cross(p, cx, cy, size, col="#B52A1C"):
+    p.setPen(pen(col, 2.2, Qt.PenCapStyle.RoundCap))
+    p.drawLine(QPointF(cx - size, cy - size), QPointF(cx + size, cy + size))
+    p.drawLine(QPointF(cx + size, cy - size), QPointF(cx - size, cy + size))
+
+
+def d_insert_before(p):
+    _mini_page(p, 9, 3, 12, 18)
+    _plus(p, 5, 12, 3.3)
+
+
+def d_insert_after(p):
+    _mini_page(p, 3, 3, 12, 18)
+    _plus(p, 19, 12, 3.3)
+
+
+def d_delete_page(p):
+    _mini_page(p, 5, 3, 14, 18)
+    _cross(p, 12, 12, 4.2, "#B52A1C")
+
+
+def d_duplicate_page(p):
+    _mini_page(p, 3, 6, 12, 15, fill="#F6F6F0")
+    _mini_page(p, 9, 3, 12, 15)
+
+
+def _rot_arrow(p, cw, cx=12, cy=12, r=6.5, col="#1C58CF"):
+    p.setPen(pen(col, 1.8, Qt.PenCapStyle.FlatCap))
+    p.setBrush(Qt.BrushStyle.NoBrush)
+    # 3/4 circle with gap at top
+    if cw:
+        p.drawArc(QRectF(cx - r, cy - r, 2 * r, 2 * r), 110 * 16, 320 * 16)
+        # arrowhead at top-right
+        tip = QPointF(cx + r * 0.94, cy - r * 0.34)
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(C(col))
+        p.drawPolygon(poly((tip.x(), tip.y()),
+                            (tip.x() - 3.3, tip.y() - 1.0),
+                            (tip.x() - 1.3, tip.y() + 3.3)))
+    else:
+        p.drawArc(QRectF(cx - r, cy - r, 2 * r, 2 * r), 110 * 16, -320 * 16)
+        tip = QPointF(cx - r * 0.94, cy - r * 0.34)
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(C(col))
+        p.drawPolygon(poly((tip.x(), tip.y()),
+                            (tip.x() + 3.3, tip.y() - 1.0),
+                            (tip.x() + 1.3, tip.y() + 3.3)))
+
+
+def d_rotate_cw_page(p):
+    _mini_page(p, 5, 4, 14, 16, fill="#F8F8F0")
+    p.translate(12, 12)
+    p.scale(0.70, 0.70)
+    p.translate(-12, -12)
+    _rot_arrow(p, True)
+
+
+def d_rotate_ccw_page(p):
+    _mini_page(p, 5, 4, 14, 16, fill="#F8F8F0")
+    p.translate(12, 12)
+    p.scale(0.70, 0.70)
+    p.translate(-12, -12)
+    _rot_arrow(p, False)
+
+
+def d_extract(p):
+    # stack of three pages, one sliding out to the right
+    _mini_page(p, 2, 6, 11, 14, fill="#F2F2E8")
+    _mini_page(p, 5, 4, 11, 14, fill="#F8F8F0")
+    _mini_page(p, 13, 7, 9, 12, fill="#FFFFFF")
+    # arrow from stack to extracted page
+    p.setPen(pen("#1C58CF", 1.6, Qt.PenCapStyle.FlatCap))
+    p.drawLine(QPointF(10, 13), QPointF(14, 13))
+    p.setPen(Qt.PenStyle.NoPen)
+    p.setBrush(C("#1C58CF"))
+    p.drawPolygon(poly((14, 10.5), (16.5, 13), (14, 15.5)))
+
+
+def d_combine(p):
+    # two pages merging into one
+    _mini_page(p, 1, 2, 10, 12, fill="#F8F8F0")
+    _mini_page(p, 1, 11, 10, 11, fill="#F8F8F0")
+    p.setPen(pen("#1C58CF", 1.6, Qt.PenCapStyle.FlatCap))
+    p.drawLine(QPointF(11, 12), QPointF(15, 12))
+    p.setPen(Qt.PenStyle.NoPen)
+    p.setBrush(C("#1C58CF"))
+    p.drawPolygon(poly((15, 9.5), (17.5, 12), (15, 14.5)))
+    _mini_page(p, 14, 6, 9, 13)
+
+
+def d_split(p):
+    _mini_page(p, 1, 6, 10, 13)
+    p.setPen(pen("#1C58CF", 1.6, Qt.PenCapStyle.FlatCap))
+    p.drawLine(QPointF(11, 12), QPointF(14, 8))
+    p.drawLine(QPointF(11, 12), QPointF(14, 16))
+    p.setPen(Qt.PenStyle.NoPen)
+    p.setBrush(C("#1C58CF"))
+    p.drawPolygon(poly((14, 6), (16.5, 9), (12.5, 9.5)))
+    p.drawPolygon(poly((14, 18), (16.5, 15), (12.5, 14.5)))
+    _mini_page(p, 15, 2, 8, 9)
+    _mini_page(p, 15, 13, 8, 9)
+
+
+def d_compress(p):
+    _mini_page(p, 5, 3, 14, 18)
+    # arrows pointing inward
+    p.setPen(pen("#2F8A2F", 1.5, Qt.PenCapStyle.FlatCap))
+    # top down arrow
+    p.drawLine(QPointF(12, 6.5), QPointF(12, 11))
+    p.setPen(Qt.PenStyle.NoPen)
+    p.setBrush(C("#2F8A2F"))
+    p.drawPolygon(poly((12, 12.5), (10, 10), (14, 10)))
+    # bottom up arrow
+    p.setPen(pen("#2F8A2F", 1.5, Qt.PenCapStyle.FlatCap))
+    p.drawLine(QPointF(12, 17.5), QPointF(12, 13.5))
+    p.setPen(Qt.PenStyle.NoPen)
+    p.setBrush(C("#2F8A2F"))
+    p.drawPolygon(poly((12, 12), (10, 14.5), (14, 14.5)))
+
+
+def d_images_to_pdf(p):
+    # image tile left, arrow, PDF page right
+    p.setPen(pen("#1C1C1C", 0.9))
+    p.setBrush(C("#D4EAFD"))
+    p.drawRect(QRectF(2, 5, 9, 12))
+    # mountain + sun
+    p.setPen(Qt.PenStyle.NoPen)
+    p.setBrush(C("#F7D738"))
+    p.drawEllipse(QRectF(3, 6.5, 2.5, 2.5))
+    p.setBrush(C("#5A9A5A"))
+    p.drawPolygon(poly((2.5, 16), (5, 11), (8, 15), (11, 11.5), (11, 16)))
+    # arrow
+    p.setPen(pen("#1C58CF", 1.5))
+    p.drawLine(QPointF(12, 11), QPointF(15.5, 11))
+    p.setPen(Qt.PenStyle.NoPen)
+    p.setBrush(C("#1C58CF"))
+    p.drawPolygon(poly((15.5, 8.5), (18, 11), (15.5, 13.5)))
+    # PDF page
+    _mini_page(p, 14.5, 4, 8, 14)
+    p.setPen(pen("#B52A1C", 0))
+    p.setBrush(C("#B52A1C"))
+    font = p.font()
+    font.setPixelSize(4)
+    font.setBold(True)
+    p.setFont(font)
+    p.drawText(QRectF(14.5, 12, 8, 6), int(Qt.AlignmentFlag.AlignCenter), "PDF")
+
+
+def d_export_image(p):
+    _mini_page(p, 2, 3, 10, 14)
+    # arrow
+    p.setPen(pen("#1C58CF", 1.5))
+    p.drawLine(QPointF(12, 11), QPointF(14.5, 11))
+    p.setPen(Qt.PenStyle.NoPen)
+    p.setBrush(C("#1C58CF"))
+    p.drawPolygon(poly((14.5, 8.5), (16.5, 11), (14.5, 13.5)))
+    # image tile
+    p.setPen(pen("#1C1C1C", 0.9))
+    p.setBrush(C("#D4EAFD"))
+    p.drawRect(QRectF(15, 5, 7, 10))
+    p.setPen(Qt.PenStyle.NoPen)
+    p.setBrush(C("#F7D738"))
+    p.drawEllipse(QRectF(15.5, 6, 2, 2))
+    p.setBrush(C("#5A9A5A"))
+    p.drawPolygon(poly((15, 14), (17.5, 10.5), (19.5, 13), (22, 10), (22, 14)))
+
+
+def d_form(p):
+    _mini_page(p, 3, 3, 18, 18)
+    p.setPen(pen("#1C1C1C", 0.9))
+    for y in (7, 11.5, 16):
+        p.setBrush(C("#FFFFFF"))
+        p.drawRect(QRectF(6, y, 12, 2))
+
+
+PAINTERS.update({
+    "insert_before": d_insert_before, "insert_after": d_insert_after,
+    "delete_page": d_delete_page, "duplicate_page": d_duplicate_page,
+    "rotate_cw_page": d_rotate_cw_page, "rotate_ccw_page": d_rotate_ccw_page,
+    "extract": d_extract, "combine": d_combine, "split": d_split,
+    "compress": d_compress, "images_to_pdf": d_images_to_pdf,
+    "export_image": d_export_image, "form": d_form,
+})

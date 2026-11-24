@@ -96,6 +96,9 @@ class PdfView(QAbstractScrollArea):
         self._drag = None
         self._rubber = None
         self._last_mouse = None
+        # form fields
+        self.show_forms = True
+        self._widget_cache = {}
         self.setFrameShape(QFrame.Shape.NoFrame if presentation else QFrame.Shape.StyledPanel)
         self.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff if presentation
                                         else Qt.ScrollBarPolicy.ScrollBarAlwaysOn)
@@ -109,6 +112,23 @@ class PdfView(QAbstractScrollArea):
         self._autoscroll.timeout.connect(self._do_autoscroll)
         self._relayout()
         self._apply_cursor()
+        self.ctx.bus.pagesChanged.connect(self._on_pages_changed)
+
+    def _on_pages_changed(self):
+        """ctx was mutated (pages deleted / inserted / reordered / rotated)."""
+        if self.cur_page >= self.ctx.count:
+            self.cur_page = max(0, self.ctx.count - 1)
+        self.tiles.clear()
+        self.tile_mem = 0
+        self.previews.clear()
+        self.hits = []
+        self.hits_by_page = {}
+        self.hit_index = -1
+        self._sent = {}
+        self._widget_cache.clear()
+        self._relayout()
+        self._update_current()
+        self.annotationsChanged.emit()
 
     # ======================================================================
     # geometry
@@ -550,6 +570,18 @@ class PdfView(QAbstractScrollArea):
         self._sent.clear()
 
     def _paint_overlays(self, p, pno, pr):
+        # form-field tint (drawn under everything else)
+        if self.show_forms:
+            widgets = self.page_widgets(pno)
+            if widgets:
+                p.save()
+                p.setPen(QPen(QColor(120, 150, 200, 180), 1))
+                p.setBrush(QColor(195, 215, 245, 90))
+                for w in widgets:
+                    vr = self.page_to_vp(pno, w["rect"], pr)
+                    if vr is not None:
+                        p.drawRect(vr)
+                p.restore()
         # existing annotations saved in the document context
         if self.ctx.annotations:
             for a in self.ctx.annotations:
@@ -965,6 +997,88 @@ class PdfView(QAbstractScrollArea):
                 return ln
         return None
 
+    # ======================================================================
+    # form fields
+    # ======================================================================
+    def page_widgets(self, pno):
+        """Cached list of form widgets on a page, in display coordinates."""
+        hit = self._widget_cache.get(pno)
+        if hit is not None:
+            return hit
+        from . import page_ops
+        out = page_ops.list_widgets(self.ctx, pno)
+        self._widget_cache[pno] = out
+        while len(self._widget_cache) > 40:
+            self._widget_cache.pop(next(iter(self._widget_cache)))
+        return out
+
+    def _widget_at(self, hit):
+        if hit is None:
+            return None
+        pno, x, y = hit
+        for w in self.page_widgets(pno):
+            r = w["rect"]
+            if r[0] <= x <= r[2] and r[1] <= y <= r[3]:
+                return w
+        return None
+
+    def _edit_widget(self, pno, w):
+        """Open a small editor for one form field."""
+        from PySide6.QtWidgets import QInputDialog, QLineEdit
+        from . import page_ops
+        from .worker import fitz as _fitz
+        name = w.get("field_name") or "field"
+        ftype = w.get("field_type")
+        cur = w.get("value")
+        if w.get("read_only"):
+            return
+        new = None
+        try:
+            CHECK = _fitz.PDF_WIDGET_TYPE_CHECKBOX
+            RADIO = getattr(_fitz, "PDF_WIDGET_TYPE_RADIOBUTTON", -99)
+            COMBO = getattr(_fitz, "PDF_WIDGET_TYPE_COMBOBOX", -98)
+            LISTB = getattr(_fitz, "PDF_WIDGET_TYPE_LISTBOX", -97)
+        except Exception:
+            CHECK = RADIO = COMBO = LISTB = -99
+        if ftype == CHECK or ftype == RADIO:
+            # PDF reports an unchecked box as the string "Off", which is
+            # truthy in Python, so test the value properly.
+            checked = cur not in (False, None, "", "Off", "off")
+            new = (not checked) if ftype == CHECK else True
+        elif ftype in (COMBO, LISTB):
+            choices = w.get("choices") or []
+            if choices:
+                text, ok = QInputDialog.getItem(self, "Form Field", "%s:" % name,
+                                                 [str(c) for c in choices],
+                                                 0, True)
+                if not ok:
+                    return
+                new = text
+            else:
+                text, ok = QInputDialog.getText(self, "Form Field", "%s:" % name,
+                                                 QLineEdit.EchoMode.Normal,
+                                                 str(cur or ""))
+                if not ok:
+                    return
+                new = text
+        else:
+            text, ok = QInputDialog.getText(self, "Form Field", "%s:" % name,
+                                             QLineEdit.EchoMode.Normal,
+                                             str(cur or ""))
+            if not ok:
+                return
+            new = text
+        if page_ops.set_widget_value(self.ctx, pno, w["xref"], new):
+            self._widget_cache.clear()
+            # Worker processes render from the file on disk, so flush the
+            # change out before asking for a fresh render of this page.
+            keep_page, keep_zoom, keep_fit = self.cur_page, self.zoom, self.fit_mode
+            self.ctx.apply_working()
+            self.cur_page, self.zoom, self.fit_mode = keep_page, keep_zoom, keep_fit
+            self._relayout()
+            self.go_to_page(keep_page, record=False)
+            self.ctx.bus.formValueChanged.emit(pno)
+
     def _follow_link(self, ln):
         if ln.get("uri"):
             QDesktopServices.openUrl(QUrl(ln["uri"]))
@@ -1019,6 +1133,12 @@ class PdfView(QAbstractScrollArea):
                     self.annotationsChanged.emit()
                     self.viewport().update()
         hit = self.vp_to_page(pos)
+        # Form fields take the click before text selection
+        if self.show_forms and hit:
+            fw = self._widget_at(hit)
+            if fw is not None:
+                self._edit_widget(hit[0], fw)
+                return
         link = self._link_at(hit)
         widx = self._nearest_word(hit[0], hit[1], hit[2], limit=60) if hit else None
         if widx is not None and not (link and not self._word_strict(hit, widx)):

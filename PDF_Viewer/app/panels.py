@@ -1,16 +1,18 @@
 """Side panels: page thumbnails, bookmarks, search results; and the document tab."""
 from PySide6.QtCore import Qt, QSize, QPoint, QTimer, QRectF, Signal
-from PySide6.QtGui import QPixmap, QPainter, QColor, QIcon, QImage
+from PySide6.QtGui import QPixmap, QPainter, QColor, QIcon, QImage, QAction, QKeySequence
 from PySide6.QtWidgets import (QListWidget, QListWidgetItem, QListView, QTreeWidget, QTreeWidgetItem,
                                QWidget, QVBoxLayout, QHBoxLayout, QLabel, QLineEdit, QPushButton,
-                               QCheckBox, QProgressBar, QTabWidget, QSplitter, QFrame, QAbstractItemView)
+                               QCheckBox, QProgressBar, QTabWidget, QSplitter, QFrame, QAbstractItemView,
+                               QMenu, QToolButton, QMessageBox, QFileDialog)
 
 from .pool import PRIO_SEARCH, PRIO_BACKGROUND
 from . import annotations as annots
 from .pdfview import PdfView
 from . import icons
+from . import page_ops
 
-THUMB_W, THUMB_H = 104, 134
+THUMB_W, THUMB_H = 150, 194
 
 
 def _icon(pm):
@@ -28,10 +30,12 @@ class ThumbList(QListWidget):
         self.ctx, self.pool, self.view = ctx, pool, view
         self.cid = pool.register(self)
         self.done = set()
+        self._loading = False       # suppress pageChanged navigation during rebuild
+        self._reordering = False    # true while handling an internal move
         self.setViewMode(QListView.ViewMode.IconMode)
         self.setFlow(QListView.Flow.TopToBottom)
         self.setWrapping(False)
-        self.setMovement(QListView.Movement.Static)
+        self.setMovement(QListView.Movement.Snap)
         self.setResizeMode(QListView.ResizeMode.Adjust)
         self.setUniformItemSizes(True)
         self.setIconSize(QSize(THUMB_W, THUMB_H))
@@ -39,19 +43,37 @@ class ThumbList(QListWidget):
         self.setVerticalScrollMode(QAbstractItemView.ScrollMode.ScrollPerPixel)
         self.verticalScrollBar().setSingleStep(24)
         self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
+        self.setDragDropMode(QAbstractItemView.DragDropMode.InternalMove)
+        self.setDefaultDropAction(Qt.DropAction.MoveAction)
+        self.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self.customContextMenuRequested.connect(self._context_menu)
         self._placeholders = {}
-        for i in range(ctx.count):
-            it = QListWidgetItem(self._placeholder(i), str(i + 1))
-            it.setTextAlignment(Qt.AlignmentFlag.AlignHCenter)
-            it.setSizeHint(QSize(THUMB_W + 20, THUMB_H + 22))
-            self.addItem(it)
-        self.itemClicked.connect(lambda it: view.go_to_page(self.row(it)))
+        self._build_items()
+        self.itemClicked.connect(self._on_item_clicked)
         self._timer = QTimer(self)
         self._timer.setSingleShot(True)
         self._timer.setInterval(40)
         self._timer.timeout.connect(self._request)
         self.verticalScrollBar().valueChanged.connect(lambda _: self._timer.start())
         view.pageChanged.connect(self.set_current)
+        ctx.bus.pagesChanged.connect(self.refresh_after_edit)
+
+    def _on_item_clicked(self, it):
+        if not self._reordering and not self._loading:
+            self.view.go_to_page(self.row(it))
+
+    def _build_items(self):
+        """Populate items from ctx (used at startup and after page edits)."""
+        self._loading = True
+        self.clear()
+        self.done.clear()
+        for i in range(self.ctx.count):
+            it = QListWidgetItem(self._placeholder(i), str(i + 1))
+            it.setTextAlignment(Qt.AlignmentFlag.AlignHCenter)
+            it.setSizeHint(QSize(THUMB_W + 20, THUMB_H + 22))
+            self.addItem(it)
+        self._loading = False
 
     def _fit(self, pno):
         w, h = self.ctx.sizes[pno]
@@ -119,6 +141,119 @@ class ThumbList(QListWidget):
 
     def shutdown(self):
         self.pool.unregister(self.cid)
+
+    # ---- drag-reorder ------------------------------------------------------
+    def dropEvent(self, e):
+        before = [self.row(self.item(i)) for i in range(self.count())]
+        # Capture original page indices (from item text, which is 1-based)
+        old_pages = [int(self.item(i).text()) - 1 for i in range(self.count())]
+        super().dropEvent(e)
+        # Compute new order from text labels (unchanged by Qt's reorder)
+        new_pages = [int(self.item(i).text()) - 1 for i in range(self.count())]
+        if new_pages == old_pages:
+            return
+        self._reordering = True
+        try:
+            page_ops.reorder_pages(self.ctx, new_pages)
+        finally:
+            self._reordering = False
+        # pagesChanged fires -> refresh_after_edit rebuilds thumbnails
+
+    # ---- context menu ------------------------------------------------------
+    def _context_menu(self, pos):
+        it = self.itemAt(pos)
+        if it is None:
+            return
+        pno = self.row(it)
+        sel = sorted(set(self.row(i) for i in self.selectedItems() if i))
+        if pno not in sel:
+            sel = [pno]
+            self.setCurrentRow(pno)
+        m = QMenu(self)
+        m.addAction("Go to Page", lambda: self.view.go_to_page(pno))
+        m.addSeparator()
+        m.addAction(icons.icon("insert_before"),
+                    "Insert Blank Page Before",
+                    lambda: self._insert_blank(min(sel) - 1))
+        m.addAction(icons.icon("insert_after"),
+                    "Insert Blank Page After",
+                    lambda: self._insert_blank(max(sel)))
+        m.addAction(icons.icon("duplicate_page"),
+                    "Duplicate Page",
+                    lambda: self._duplicate(pno))
+        m.addSeparator()
+        m.addAction(icons.icon("rotate_cw_page"),
+                    "Rotate Clockwise",
+                    lambda: self._rotate(sel, 90))
+        m.addAction(icons.icon("rotate_ccw_page"),
+                    "Rotate Counter-Clockwise",
+                    lambda: self._rotate(sel, -90))
+        m.addSeparator()
+        m.addAction(icons.icon("extract"),
+                    "Extract Page%s to PDF..." % ("s" if len(sel) > 1 else ""),
+                    lambda: self._extract(sel))
+        del_act = m.addAction(icons.icon("delete_page"),
+                              "Delete Page%s" % ("s" if len(sel) > 1 else ""))
+        del_act.triggered.connect(lambda: self._delete(sel))
+        del_act.setShortcut(QKeySequence(Qt.Key.Key_Delete))
+        m.exec(self.viewport().mapToGlobal(pos))
+
+    def keyPressEvent(self, e):
+        if e.key() == Qt.Key.Key_Delete:
+            sel = sorted(set(self.row(i) for i in self.selectedItems() if i))
+            if sel:
+                self._delete(sel)
+                return
+        super().keyPressEvent(e)
+
+    # ---- operation actions -------------------------------------------------
+    def _insert_blank(self, after):
+        page_ops.insert_blank(self.ctx, after)
+
+    def _duplicate(self, pno):
+        page_ops.duplicate_page(self.ctx, pno)
+
+    def _rotate(self, pages, delta):
+        page_ops.rotate_pages(self.ctx, pages, delta)
+
+    def _delete(self, pages):
+        if not pages:
+            return
+        if len(pages) >= self.ctx.count:
+            QMessageBox.warning(self, "Delete Pages",
+                                "You can't delete every page.")
+            return
+        ret = QMessageBox.question(self, "Delete Pages",
+                                   "Delete %d page%s from the document?\n\n"
+                                   "You can undo this with Ctrl+Z, or close "
+                                   "without saving to discard the change."
+                                   % (len(pages), "s" if len(pages) > 1 else ""),
+                                   QMessageBox.StandardButton.Yes
+                                   | QMessageBox.StandardButton.No)
+        if ret != QMessageBox.StandardButton.Yes:
+            return
+        page_ops.delete_pages(self.ctx, pages)
+
+    def _extract(self, pages):
+        if not pages:
+            return
+        default = "%s_pages.pdf" % (self.ctx.name.rsplit(".", 1)[0])
+        path, _ = QFileDialog.getSaveFileName(self, "Extract Pages",
+                                              default, "PDF files (*.pdf)")
+        if not path:
+            return
+        n = page_ops.extract_pages_to(self.ctx, pages, path)
+        if n:
+            QMessageBox.information(self, "Extract Pages",
+                                    "Extracted %d page%s to\n%s" %
+                                    (n, "s" if n > 1 else "", path))
+
+    # ---- post-change refresh ----------------------------------------------
+    def refresh_after_edit(self):
+        """Rebuild items from the mutated document."""
+        self._build_items()
+        self.set_current(min(self.view.cur_page, self.ctx.count - 1))
+        self._timer.start()
 
 
 class OutlineTree(QTreeWidget):
@@ -374,7 +509,7 @@ class DocTab(QWidget):
         self.split.addWidget(self.view)
         self.split.addWidget(self.search)
         self.split.setStretchFactor(1, 1)
-        self.split.setSizes([170, 900, 250])
+        self.split.setSizes([256, 900, 250])
         self.search.hide()
         lay = QVBoxLayout(self)
         lay.setContentsMargins(0, 0, 0, 0)
