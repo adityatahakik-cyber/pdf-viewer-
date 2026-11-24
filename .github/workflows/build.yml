@@ -1,6 +1,10 @@
-# PDF_Viewer build — Phase 2 (markup) with slim-down options.
+# PDF_Viewer build - Phase 3 (page operations).
 # Trims unused Qt modules, uses one-file packaging, and tries UPX compression.
 # Target: ~80 MB per download, down from ~266 MB.
+#
+# The macOS job is marked continue-on-error because GitHub's free plan often
+# cannot provide a Mac runner. If that happens the Mac job is skipped but the
+# whole run still finishes green and the Windows .exe is still produced.
 
 name: Build PDF_Viewer
 
@@ -14,15 +18,16 @@ jobs:
   build-windows:
     name: Build Windows .exe
     runs-on: windows-latest
+    timeout-minutes: 45
     defaults:
       run:
         working-directory: PDF_Viewer
     steps:
       - name: Get the code
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
 
       - name: Set up Python
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v6
         with:
           python-version: "3.12"
 
@@ -89,7 +94,7 @@ jobs:
           Compress-Archive -Path PDF_Viewer.exe -DestinationPath PDF_Viewer_Windows.zip
 
       - name: Upload the Windows build
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v5
         with:
           name: PDF_Viewer_Windows
           path: PDF_Viewer/dist/PDF_Viewer_Windows.zip
@@ -99,15 +104,17 @@ jobs:
   build-mac:
     name: Build macOS .app
     runs-on: macos-latest
+    continue-on-error: true
+    timeout-minutes: 45
     defaults:
       run:
         working-directory: PDF_Viewer
     steps:
       - name: Get the code
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
 
       - name: Set up Python
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v6
         with:
           python-version: "3.12"
 
@@ -161,7 +168,7 @@ jobs:
           zip -qr PDF_Viewer_Mac.zip PDF_Viewer.app
 
       - name: Upload the macOS build
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v5
         with:
           name: PDF_Viewer_Mac
           path: PDF_Viewer/dist/PDF_Viewer_Mac.zip
