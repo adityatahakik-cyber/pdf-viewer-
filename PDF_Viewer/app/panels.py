@@ -1,0 +1,360 @@
+"""Side panels: page thumbnails, bookmarks, search results; and the document tab."""
+from PySide6.QtCore import Qt, QSize, QPoint, QTimer, QRectF, Signal
+from PySide6.QtGui import QPixmap, QPainter, QColor, QIcon, QImage
+from PySide6.QtWidgets import (QListWidget, QListWidgetItem, QListView, QTreeWidget, QTreeWidgetItem,
+                               QWidget, QVBoxLayout, QHBoxLayout, QLabel, QLineEdit, QPushButton,
+                               QCheckBox, QProgressBar, QTabWidget, QSplitter, QFrame, QAbstractItemView)
+
+from .pool import PRIO_SEARCH, PRIO_BACKGROUND
+from .pdfview import PdfView
+from . import icons
+
+THUMB_W, THUMB_H = 104, 134
+
+
+def _icon(pm):
+    """Same picture when selected (Qt would otherwise tint it blue)."""
+    ic = QIcon()
+    ic.addPixmap(pm, QIcon.Mode.Normal)
+    ic.addPixmap(pm, QIcon.Mode.Selected)
+    return ic
+
+
+class ThumbList(QListWidget):
+    def __init__(self, ctx, pool, view):
+        super().__init__()
+        self.setObjectName("ThumbList")
+        self.ctx, self.pool, self.view = ctx, pool, view
+        self.cid = pool.register(self)
+        self.done = set()
+        self.setViewMode(QListView.ViewMode.IconMode)
+        self.setFlow(QListView.Flow.TopToBottom)
+        self.setWrapping(False)
+        self.setMovement(QListView.Movement.Static)
+        self.setResizeMode(QListView.ResizeMode.Adjust)
+        self.setUniformItemSizes(True)
+        self.setIconSize(QSize(THUMB_W, THUMB_H))
+        self.setGridSize(QSize(THUMB_W + 24, THUMB_H + 26))
+        self.setVerticalScrollMode(QAbstractItemView.ScrollMode.ScrollPerPixel)
+        self.verticalScrollBar().setSingleStep(24)
+        self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self._placeholders = {}
+        for i in range(ctx.count):
+            it = QListWidgetItem(self._placeholder(i), str(i + 1))
+            it.setTextAlignment(Qt.AlignmentFlag.AlignHCenter)
+            it.setSizeHint(QSize(THUMB_W + 20, THUMB_H + 22))
+            self.addItem(it)
+        self.itemClicked.connect(lambda it: view.go_to_page(self.row(it)))
+        self._timer = QTimer(self)
+        self._timer.setSingleShot(True)
+        self._timer.setInterval(40)
+        self._timer.timeout.connect(self._request)
+        self.verticalScrollBar().valueChanged.connect(lambda _: self._timer.start())
+        view.pageChanged.connect(self.set_current)
+
+    def _fit(self, pno):
+        w, h = self.ctx.sizes[pno]
+        k = min(THUMB_W / w, THUMB_H / h)
+        return max(8, int(w * k)), max(8, int(h * k)), k
+
+    def _placeholder(self, pno):
+        w, h, _ = self._fit(pno)
+        key = (w, h)
+        if key not in self._placeholders:
+            pm = QPixmap(w, h)
+            pm.fill(QColor("#FFFFFF"))
+            p = QPainter(pm)
+            p.setPen(QColor("#9C9C9C"))
+            p.drawRect(0, 0, w - 1, h - 1)
+            p.end()
+            self._placeholders[key] = _icon(pm)
+        return self._placeholders[key]
+
+    def set_current(self, pno):
+        if 0 <= pno < self.count():
+            self.setCurrentRow(pno)
+            self.scrollToItem(self.item(pno), QAbstractItemView.ScrollHint.EnsureVisible)
+
+    def showEvent(self, e):
+        super().showEvent(e)
+        self._timer.start()
+
+    def resizeEvent(self, e):
+        super().resizeEvent(e)
+        self._timer.start()
+
+    def _request(self):
+        if not self.isVisible() or not self.ctx.count:
+            return
+        vp = self.viewport()
+        first = self.indexAt(QPoint(vp.width() // 2, 4)).row()
+        last = self.indexAt(QPoint(vp.width() // 2, vp.height() - 4)).row()
+        first = 0 if first < 0 else first
+        last = min(self.ctx.count - 1, first + 10) if last < 0 else last
+        dpr = self.devicePixelRatioF()
+        jobs = []
+        for i in list(range(first, last + 1)) + list(range(last + 1, min(self.ctx.count, last + 5))):
+            if i in self.done:
+                continue
+            _, _, k = self._fit(i)
+            jobs.append((("th", i), self.ctx.job(kind="page", pno=i, scale=k * dpr, rot=0)))
+        self.pool.request(self.cid, PRIO_BACKGROUND, jobs)
+
+    def on_job_result(self, key, res, err):
+        if not res:
+            return
+        i = key[1]
+        img = QImage(res["data"], res["w"], res["h"], res["stride"], QImage.Format.Format_RGB888).copy()
+        pm = QPixmap.fromImage(img)
+        p = QPainter(pm)
+        p.setPen(QColor("#7A7A7A"))
+        p.drawRect(0, 0, pm.width() - 1, pm.height() - 1)
+        p.end()
+        pm.setDevicePixelRatio(self.devicePixelRatioF())
+        self.done.add(i)
+        it = self.item(i)
+        if it is not None:
+            it.setIcon(_icon(pm))
+
+    def shutdown(self):
+        self.pool.unregister(self.cid)
+
+
+class OutlineTree(QTreeWidget):
+    def __init__(self, ctx, view):
+        super().__init__()
+        self.ctx, self.view = ctx, view
+        self.setHeaderHidden(True)
+        self.setIndentation(14)
+        try:
+            toc = ctx.doc.get_toc(simple=False)
+        except Exception:
+            toc = []
+        stack = [(0, self.invisibleRootItem())]
+        for entry in toc:
+            lvl, title, page = entry[0], entry[1], entry[2]
+            dest = entry[3] if len(entry) > 3 and isinstance(entry[3], dict) else {}
+            while stack and stack[-1][0] >= lvl:
+                stack.pop()
+            parent = stack[-1][1] if stack else self.invisibleRootItem()
+            it = QTreeWidgetItem(parent, [title.strip() or "(untitled)"])
+            it.setToolTip(0, "%s  (page %d)" % (title, page) if page > 0 else title)
+            it.setData(0, Qt.ItemDataRole.UserRole, (page - 1, dest.get("to")))
+            stack.append((lvl, it))
+        self.expandToDepth(0)
+        self.itemClicked.connect(self._go)
+        self.itemActivated.connect(self._go)
+        self.empty = not toc
+
+    def _go(self, it, col=0):
+        pno, to = it.data(0, Qt.ItemDataRole.UserRole)
+        if pno is None or pno < 0:
+            return
+        frac = self.ctx.dest_fraction(pno, to) if to is not None else 0.0
+        self.view.go_to_page(pno, frac)
+
+
+class Sidebar(QFrame):
+    def __init__(self, ctx, pool, view):
+        super().__init__()
+        self.setObjectName("TaskPane")
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(6, 6, 4, 6)
+        self.tabs = QTabWidget()
+        self.thumbs = ThumbList(ctx, pool, view)
+        self.outline = OutlineTree(ctx, view)
+        self.tabs.addTab(self.thumbs, "Pages")
+        if self.outline.empty:
+            box = QWidget()
+            bl = QVBoxLayout(box)
+            msg = QLabel("This document has no bookmarks.")
+            msg.setWordWrap(True)
+            msg.setStyleSheet("color:#5A5A5A; padding:8px;")
+            bl.addWidget(msg)
+            bl.addStretch(1)
+            self.tabs.addTab(box, "Bookmarks")
+        else:
+            self.tabs.addTab(self.outline, "Bookmarks")
+            self.tabs.setCurrentIndex(1)
+        lay.addWidget(self.tabs)
+
+
+class SearchPanel(QFrame):
+    closed = Signal()
+
+    def __init__(self, ctx, pool, view):
+        super().__init__()
+        self.setObjectName("TaskPane")
+        self.ctx, self.pool, self.view = ctx, pool, view
+        self.cid = pool.register(self)
+        self.sid = 0
+        self.flat = []
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(4, 6, 6, 6)
+        lay.setSpacing(0)
+        head = QHBoxLayout()
+        title = QLabel("Search")
+        title.setObjectName("TaskHeader")
+        head.addWidget(title, 1)
+        lay.addLayout(head)
+        body = QFrame()
+        body.setObjectName("TaskBody")
+        bl = QVBoxLayout(body)
+        bl.setContentsMargins(8, 8, 8, 8)
+        bl.setSpacing(6)
+        bl.addWidget(QLabel("Find this text:"))
+        row = QHBoxLayout()
+        self.edit = QLineEdit()
+        self.edit.returnPressed.connect(self.start)
+        self.btn = QPushButton("Search")
+        self.btn.clicked.connect(self.start)
+        row.addWidget(self.edit, 1)
+        row.addWidget(self.btn)
+        bl.addLayout(row)
+        self.case = QCheckBox("Match case")
+        self.whole = QCheckBox("Whole words only")
+        bl.addWidget(self.case)
+        bl.addWidget(self.whole)
+        self.status = QLabel("")
+        bl.addWidget(self.status)
+        self.progress = QProgressBar()
+        self.progress.setTextVisible(False)
+        self.progress.hide()
+        bl.addWidget(self.progress)
+        nav = QHBoxLayout()
+        self.prev_btn = QPushButton("Previous")
+        self.next_btn = QPushButton("Next")
+        self.prev_btn.clicked.connect(lambda: self.step(-1))
+        self.next_btn.clicked.connect(lambda: self.step(1))
+        nav.addWidget(self.prev_btn)
+        nav.addWidget(self.next_btn)
+        bl.addLayout(nav)
+        close = QPushButton("Close")
+        close.clicked.connect(self.closed.emit)
+        nav.addWidget(close)
+        lay.addWidget(body)
+        lay.addSpacing(6)
+        self.results = QListWidget()
+        self.results.setObjectName("SearchResults")
+        self.results.setUniformItemSizes(True)
+        self.results.setTextElideMode(Qt.TextElideMode.ElideRight)
+        self.results.currentRowChanged.connect(self._pick)
+        self.results.setMouseTracking(True)
+        self.results.itemEntered.connect(lambda it: it.setToolTip(it.text()))
+        lay.addWidget(self.results, 1)
+
+    def start(self, term=None):
+        if isinstance(term, str):
+            self.edit.setText(term)
+        term = self.edit.text().strip()
+        if not term:
+            return
+        self.sid += 1
+        self.flat, self.ready, self.next_chunk = [], {}, 0
+        self.results.clear()
+        self.view.hit_index = -1
+        self.view.set_hits([])
+        n = self.ctx.count
+        size = 10 if n < 200 else 25
+        chunks = [list(range(i, min(n, i + size))) for i in range(0, n, size)]
+        self.nchunks = len(chunks)
+        self.progress.setRange(0, max(1, self.nchunks))
+        self.progress.setValue(0)
+        self.progress.show()
+        self.status.setText("Searching...")
+        jobs = [(("s", self.sid, ci), self.ctx.job(kind="search", pages=pages, term=term,
+                                                  case=self.case.isChecked(), whole=self.whole.isChecked()))
+                for ci, pages in enumerate(chunks)]
+        self.pool.request(self.cid, PRIO_SEARCH, jobs)
+        self.term = term
+
+    def on_job_result(self, key, res, err):
+        if key[1] != self.sid:
+            return
+        self.ready[key[2]] = res["results"] if res else []
+        new, labels = [], []
+        while self.next_chunk in self.ready:
+            for pno, hits in self.ready.pop(self.next_chunk):
+                for rect, snippet in hits:
+                    new.append((pno, rect))
+                    labels.append("p. %d   %s" % (pno + 1, snippet or self.term))
+            self.next_chunk += 1
+        self.progress.setValue(self.next_chunk)
+        if new:
+            self.flat.extend(new)
+            self.results.setUpdatesEnabled(False)
+            self.results.addItems(labels)
+            self.results.setUpdatesEnabled(True)
+            self.view.add_hits(new)
+            if self.view.hit_index < 0:
+                self.results.setCurrentRow(0)
+        n = len(self.flat)
+        if self.next_chunk >= self.nchunks:
+            self.progress.hide()
+            self.status.setText("%d match%s found." % (n, "" if n == 1 else "es") if n
+                                else "No matches for \u201c%s\u201d." % self.term)
+        else:
+            self.status.setText("Searching... %d found" % n)
+
+    def _pick(self, row):
+        if 0 <= row < len(self.flat):
+            self.view.goto_hit(row)
+
+    def step(self, d):
+        if not self.flat:
+            if self.edit.text().strip():
+                self.start()
+            return
+        row = (self.results.currentRow() + d) % len(self.flat)
+        self.results.setCurrentRow(row)
+
+    def shutdown(self):
+        self.pool.unregister(self.cid)
+
+
+class DocTab(QWidget):
+    def __init__(self, ctx, pool):
+        super().__init__()
+        self.ctx, self.pool = ctx, pool
+        pool.register_doc(ctx.doc_id, ctx.doc)
+        self.view = PdfView(ctx, pool)
+        self.sidebar = Sidebar(ctx, pool, self.view)
+        self.search = SearchPanel(ctx, pool, self.view)
+        self.search.closed.connect(self.hide_search)
+        self.split = QSplitter(Qt.Orientation.Horizontal)
+        self.split.setChildrenCollapsible(False)
+        self.split.addWidget(self.sidebar)
+        self.split.addWidget(self.view)
+        self.split.addWidget(self.search)
+        self.split.setStretchFactor(1, 1)
+        self.split.setSizes([170, 900, 250])
+        self.search.hide()
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.addWidget(self.split)
+
+    def set_sidebar(self, on):
+        self.sidebar.setVisible(on)
+
+    def show_search(self, term=None):
+        self.search.show()
+        if term:
+            if term == getattr(self.search, "term", None) and self.search.flat:
+                self.search.step(1)
+            else:
+                self.search.start(term)
+        else:
+            self.search.edit.setFocus()
+            self.search.edit.selectAll()
+
+    def hide_search(self):
+        self.search.hide()
+        self.view.set_hits([])
+        self.view.setFocus()
+
+    def shutdown(self):
+        self.view.shutdown()
+        self.sidebar.thumbs.shutdown()
+        self.search.shutdown()
+        self.pool.close_doc(self.ctx.doc_id)
+        self.ctx.close()

@@ -1,0 +1,396 @@
+"""Toolbar icons painted in code, in the Windows XP style (no image files)."""
+from functools import lru_cache
+
+from PySide6.QtCore import Qt, QPointF, QRectF
+from PySide6.QtGui import (QIcon, QPixmap, QPainter, QColor, QPen, QBrush, QPainterPath,
+                           QLinearGradient, QRadialGradient, QPolygonF, QFont)
+
+
+def C(h):
+    return QColor(h)
+
+
+def lin(x1, y1, x2, y2, *stops):
+    g = QLinearGradient(x1, y1, x2, y2)
+    for pos, col in stops:
+        g.setColorAt(pos, C(col))
+    return QBrush(g)
+
+
+def rad(cx, cy, r, *stops, fx=None, fy=None):
+    g = QRadialGradient(cx, cy, r, cx if fx is None else fx, cy if fy is None else fy)
+    for pos, col in stops:
+        g.setColorAt(pos, C(col))
+    return QBrush(g)
+
+
+def poly(*pts):
+    return QPolygonF([QPointF(x, y) for x, y in pts])
+
+
+def pen(col, w=1.0, cap=Qt.PenCapStyle.RoundCap):
+    p = QPen(C(col), w)
+    p.setCapStyle(cap)
+    p.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
+    return p
+
+
+# ---- shared shapes (24 x 24 design grid) --------------------------------------
+def page(p, x, y, w, h, fold=4):
+    path = QPainterPath()
+    path.moveTo(x, y)
+    path.lineTo(x + w - fold, y)
+    path.lineTo(x + w, y + fold)
+    path.lineTo(x + w, y + h)
+    path.lineTo(x, y + h)
+    path.closeSubpath()
+    p.setPen(pen("#7A7A7A", 1))
+    p.setBrush(lin(x, y, x + w, y + h, (0, "#FFFFFF"), (1, "#E4E4E4")))
+    p.drawPath(path)
+    p.setBrush(C("#D4D4D4"))
+    p.drawPolygon(poly((x + w - fold, y), (x + w - fold, y + fold), (x + w, y + fold)))
+
+
+def text_lines(p, x, y, w, n, step=2.5):
+    p.setPen(pen("#9AA6B8", 1, Qt.PenCapStyle.FlatCap))
+    for i in range(n):
+        ww = w if i % 3 != 2 else w * 0.6
+        p.drawLine(QPointF(x, y + i * step), QPointF(x + ww, y + i * step))
+
+
+def orb(p, x, y, d, light, mid, dark, border):
+    p.setPen(pen(border, 1))
+    p.setBrush(rad(x + d * 0.38, y + d * 0.3, d * 0.75, (0, light), (0.55, mid), (1, dark)))
+    p.drawEllipse(QRectF(x, y, d, d))
+    p.setPen(Qt.PenStyle.NoPen)
+    p.setBrush(QColor(255, 255, 255, 95))
+    p.drawEllipse(QRectF(x + d * 0.2, y + d * 0.08, d * 0.6, d * 0.35))
+
+
+def arrow_in_orb(p, angle):
+    p.save()
+    p.translate(12, 12)
+    p.rotate(angle)
+    p.setPen(pen("#FFFFFF", 0.6))
+    p.setBrush(C("#FFFFFF"))
+    p.drawPolygon(poly((-6, 0), (0, -6), (0, -2.4), (6, -2.4), (6, 2.4), (0, 2.4), (0, 6)))
+    p.restore()
+
+
+def magnifier(p, cx=10, cy=10, r=6.5):
+    p.setPen(pen("#3B3B3B", 4))
+    p.drawLine(QPointF(cx + r * 0.7, cy + r * 0.7), QPointF(21.5, 21.5))
+    p.setPen(pen("#7E5A2E", 2.2))
+    p.drawLine(QPointF(cx + r * 0.95, cy + r * 0.95), QPointF(21, 21))
+    p.setPen(pen("#8394AC", 1.8))
+    p.setBrush(rad(cx - 2, cy - 2, r * 1.6, (0, "#FFFFFF"), (0.6, "#D9E8FA"), (1, "#9EC1EE")))
+    p.drawEllipse(QPointF(cx, cy), r, r)
+
+
+# ---- icon painters --------------------------------------------------------------
+def d_open(p):
+    back = QPainterPath()
+    back.moveTo(2, 5.5); back.lineTo(8.5, 5.5); back.lineTo(10.5, 7.5); back.lineTo(20.5, 7.5)
+    back.lineTo(20.5, 19.5); back.lineTo(2, 19.5); back.closeSubpath()
+    p.setPen(pen("#A87A23", 1))
+    p.setBrush(lin(0, 5, 0, 20, (0, "#F7DE96"), (1, "#D9A441")))
+    p.drawPath(back)
+    p.setBrush(lin(0, 10, 0, 20, (0, "#FFF4C4"), (0.5, "#FBD66B"), (1, "#EDB23C")))
+    p.drawPolygon(poly((2, 19.5), (5.5, 10.5), (23, 10.5), (19.5, 19.5)))
+
+
+def d_print(p):
+    p.setPen(pen("#808080", 1))
+    p.setBrush(C("#FFFFFF"))
+    p.drawRect(QRectF(6.5, 2.5, 11, 8))
+    text_lines(p, 8, 5, 7, 2)
+    p.setPen(pen("#5E5E5E", 1))
+    p.setBrush(lin(0, 9, 0, 18, (0, "#F4F4F4"), (0.5, "#CFCFCF"), (1, "#9C9C9C")))
+    p.drawRoundedRect(QRectF(1.5, 9.5, 21, 9), 2, 2)
+    p.setPen(pen("#3A3A3A", 1.4, Qt.PenCapStyle.FlatCap))
+    p.drawLine(QPointF(5, 15), QPointF(19, 15))
+    p.setPen(Qt.PenStyle.NoPen)
+    p.setBrush(C("#38C238"))
+    p.drawEllipse(QPointF(18.5, 12), 1.1, 1.1)
+    p.setPen(pen("#808080", 1))
+    p.setBrush(C("#FFFFFF"))
+    p.drawRect(QRectF(5.5, 15.5, 13, 6))
+    text_lines(p, 7, 17.5, 9, 2, 2)
+
+
+def green_orb(angle):
+    def d(p):
+        orb(p, 1.5, 1.5, 21, "#C9F5A8", "#4FC132", "#23861A", "#1F6E16")
+        arrow_in_orb(p, angle)
+    return d
+
+
+def blue_orb(angle):
+    def d(p):
+        orb(p, 1.5, 1.5, 21, "#C3DAFF", "#3C7FEA", "#1847B8", "#173E96")
+        arrow_in_orb(p, angle)
+    return d
+
+
+def d_zoom(sign):
+    def d(p):
+        magnifier(p)
+        p.setPen(pen("#1F4FB8", 2.2, Qt.PenCapStyle.FlatCap))
+        p.drawLine(QPointF(6.5, 10), QPointF(13.5, 10))
+        if sign == "+":
+            p.drawLine(QPointF(10, 6.5), QPointF(10, 13.5))
+    return d
+
+
+def d_search(p):
+    magnifier(p)
+
+
+def d_zoombox(p):
+    pn = pen("#1F4FB8", 1.2, Qt.PenCapStyle.FlatCap)
+    pn.setStyle(Qt.PenStyle.DashLine)
+    p.setPen(pn)
+    p.setBrush(Qt.BrushStyle.NoBrush)
+    p.drawRect(QRectF(1.5, 1.5, 15, 12))
+    magnifier(p, 13, 13, 5)
+
+
+def blue_arrow(p, x1, y1, x2, y2, head=3.2):
+    import math
+    p.setPen(pen("#1C58CF", 2))
+    p.drawLine(QPointF(x1, y1), QPointF(x2, y2))
+    ang = math.atan2(y2 - y1, x2 - x1)
+    p.setPen(pen("#1C58CF", 1))
+    p.setBrush(C("#1C58CF"))
+    a1, a2 = ang + 2.5, ang - 2.5
+    p.drawPolygon(poly((x2 + math.cos(ang) * 1.2, y2 + math.sin(ang) * 1.2),
+                       (x2 + math.cos(a1) * head, y2 + math.sin(a1) * head),
+                       (x2 + math.cos(a2) * head, y2 + math.sin(a2) * head)))
+
+
+def d_fit_width(p):
+    page(p, 6, 2.5, 12, 19)
+    text_lines(p, 8, 7, 8, 5)
+    blue_arrow(p, 12, 16, 21.5, 16)
+    blue_arrow(p, 12, 16, 2.5, 16)
+
+
+def d_fit_page(p):
+    page(p, 6, 4, 12, 16)
+    text_lines(p, 8, 8, 8, 4)
+    for x1, y1, x2, y2 in ((6.5, 6, 2.5, 2), (17.5, 6, 21.5, 2), (6.5, 18, 2.5, 22), (17.5, 18, 21.5, 22)):
+        blue_arrow(p, x1, y1, x2, y2, 2.6)
+
+
+def d_actual(p):
+    page(p, 4, 2.5, 16, 19)
+    p.setPen(C("#1C58CF"))
+    f = QFont("Tahoma")
+    f.setPixelSize(8)
+    f.setBold(True)
+    p.setFont(f)
+    p.drawText(QRectF(4, 8, 16, 10), Qt.AlignmentFlag.AlignCenter, "1:1")
+
+
+def d_hand(p):
+    path = QPainterPath()
+    for x, y, w, h in ((7.2, 4.5, 3, 11), (10.2, 2.5, 3, 12), (13.2, 3.5, 3, 11), (16.2, 6, 2.8, 10)):
+        sub = QPainterPath()
+        sub.addRoundedRect(QRectF(x, y, w, h), 1.4, 1.4)
+        path = path.united(sub)
+    palm = QPainterPath()
+    palm.addRoundedRect(QRectF(7.2, 10, 11.8, 11.5), 3.5, 3.5)
+    path = path.united(palm)
+    thumb = QPainterPath()
+    thumb.moveTo(7.6, 12.5); thumb.lineTo(4.2, 9.6); thumb.cubicTo(2.6, 8.4, 1.4, 10.4, 2.8, 11.8)
+    thumb.lineTo(7.6, 18); thumb.closeSubpath()
+    path = path.united(thumb)
+    p.setPen(pen("#6B4A26", 1))
+    p.setBrush(lin(0, 2, 0, 22, (0, "#FFF2E0"), (1, "#F4C995")))
+    p.drawPath(path)
+
+
+def d_select(p):
+    p.setPen(Qt.PenStyle.NoPen)
+    p.setBrush(C("#316AC5"))
+    p.drawRect(QRectF(2, 9, 12, 4))
+    text_lines(p, 2, 5, 16, 1)
+    text_lines(p, 2, 16, 16, 2, 3)
+    p.setPen(pen("#000000", 1.2, Qt.PenCapStyle.FlatCap))
+    p.drawLine(QPointF(18, 4), QPointF(18, 20))
+    p.drawLine(QPointF(15.5, 3.5), QPointF(20.5, 3.5))
+    p.drawLine(QPointF(15.5, 20.5), QPointF(20.5, 20.5))
+
+
+def d_rotate(cw):
+    def d(p):
+        page(p, 8, 7, 8, 10, 2.5)
+        p.save()
+        if not cw:
+            p.translate(24, 0)
+            p.scale(-1, 1)
+        path = QPainterPath()
+        path.arcMoveTo(QRectF(2.5, 2.5, 19, 19), 150)
+        path.arcTo(QRectF(2.5, 2.5, 19, 19), 150, -240)
+        p.setPen(pen("#1C58CF", 2.2))
+        p.setBrush(Qt.BrushStyle.NoBrush)
+        p.drawPath(path)
+        end = path.currentPosition()
+        p.setPen(pen("#1C58CF", 1))
+        p.setBrush(C("#1C58CF"))
+        p.drawPolygon(poly((end.x() - 4.5, end.y() - 0.5), (end.x() + 2.5, end.y() - 1.5), (end.x() - 1, end.y() + 4.5)))
+        p.restore()
+    return d
+
+
+def d_sidebar(p):
+    p.setPen(pen("#2C5AA8", 1))
+    p.setBrush(C("#FFFFFF"))
+    p.drawRect(QRectF(2.5, 3.5, 19, 17))
+    p.setPen(Qt.PenStyle.NoPen)
+    p.setBrush(lin(0, 3, 0, 7, (0, "#3D8AF7"), (1, "#0F4FD6")))
+    p.drawRect(QRectF(3, 4, 18, 3))
+    p.setBrush(lin(3, 0, 9, 0, (0, "#7BA2E7"), (1, "#6375D6")))
+    p.drawRect(QRectF(3, 7, 6.5, 13))
+    text_lines(p, 11.5, 10, 8, 4)
+
+
+def d_fullscreen(p):
+    p.setPen(pen("#4A4A4A", 1))
+    p.setBrush(lin(0, 2, 0, 18, (0, "#E8E8E8"), (1, "#A8A8A8")))
+    p.drawRoundedRect(QRectF(1.5, 2.5, 21, 15), 1.5, 1.5)
+    p.setBrush(lin(0, 4, 0, 16, (0, "#5FA2FF"), (1, "#0B46C8")))
+    p.drawRect(QRectF(3.5, 4.5, 17, 11))
+    p.setPen(pen("#6A6A6A", 1))
+    p.setBrush(C("#BDBDBD"))
+    p.drawPolygon(poly((9, 17.5), (15, 17.5), (16.5, 21.5), (7.5, 21.5)))
+    p.setPen(pen("#FFFFFF", 1.4))
+    for x, y, dx, dy in ((5.5, 6.5, 1, 1), (18.5, 6.5, -1, 1), (5.5, 13.5, 1, -1), (18.5, 13.5, -1, -1)):
+        p.drawLine(QPointF(x, y), QPointF(x + 2.8 * dx, y))
+        p.drawLine(QPointF(x, y), QPointF(x, y + 2.2 * dy))
+
+
+def d_present(p):
+    p.setPen(pen("#555555", 1.2))
+    p.drawLine(QPointF(12, 17), QPointF(12, 22))
+    p.drawLine(QPointF(12, 17), QPointF(7, 22))
+    p.drawLine(QPointF(12, 17), QPointF(17, 22))
+    p.setPen(pen("#6A6A6A", 1))
+    p.setBrush(C("#FFFFFF"))
+    p.drawRect(QRectF(2.5, 3.5, 19, 13))
+    p.setPen(pen("#808080", 2, Qt.PenCapStyle.FlatCap))
+    p.drawLine(QPointF(1.5, 3), QPointF(22.5, 3))
+    p.setPen(Qt.PenStyle.NoPen)
+    for i, (h, col) in enumerate(((5, "#3C7FEA"), (8, "#4FC132"), (3.5, "#E8A33B"))):
+        p.setBrush(C(col))
+        p.drawRect(QRectF(6 + i * 4.5, 14.5 - h, 3, h))
+
+
+def d_single(p):
+    page(p, 6, 3, 12, 18)
+    text_lines(p, 8, 8, 8, 5)
+
+
+def d_continuous(p):
+    page(p, 6, 0.5, 12, 11, 3)
+    page(p, 6, 12.5, 12, 11, 3)
+
+
+def d_facing(p):
+    page(p, 1.5, 4, 10, 15, 3)
+    page(p, 12.5, 4, 10, 15, 3)
+
+
+def d_info(p):
+    orb(p, 1.5, 1.5, 21, "#C3DAFF", "#3C7FEA", "#1847B8", "#173E96")
+    p.setPen(Qt.PenStyle.NoPen)
+    p.setBrush(C("#FFFFFF"))
+    p.drawEllipse(QPointF(12, 7.3), 1.7, 1.7)
+    p.drawRoundedRect(QRectF(10.4, 10, 3.2, 8.5), 1, 1)
+
+
+def d_reload(p):
+    for start in (60, 240):
+        path = QPainterPath()
+        path.arcMoveTo(QRectF(3, 3, 18, 18), start)
+        path.arcTo(QRectF(3, 3, 18, 18), start, 140)
+        p.setPen(pen("#23861A", 2.6))
+        p.setBrush(Qt.BrushStyle.NoBrush)
+        p.drawPath(path)
+        e = path.currentPosition()
+        p.save()
+        p.translate(e)
+        p.rotate(-(start + 140) + 180)
+        p.setPen(pen("#23861A", 1))
+        p.setBrush(C("#2FA022"))
+        p.drawPolygon(poly((-3.5, 0), (3.5, 0), (0, -4)))
+        p.restore()
+
+
+def d_copy(p):
+    page(p, 3, 2, 11, 14, 3)
+    page(p, 9, 8, 11, 14, 3)
+    text_lines(p, 11, 13, 6, 3)
+
+
+def d_close(p):
+    p.setPen(pen("#B52A1C", 3.2))
+    p.drawLine(QPointF(6, 6), QPointF(18, 18))
+    p.drawLine(QPointF(18, 6), QPointF(6, 18))
+
+
+def d_app(p):
+    path = QPainterPath()
+    path.moveTo(4, 1.5); path.lineTo(15, 1.5); path.lineTo(20.5, 7); path.lineTo(20.5, 22.5)
+    path.lineTo(4, 22.5); path.closeSubpath()
+    p.setPen(pen("#6E6E6E", 0.8))
+    p.setBrush(lin(4, 1, 20, 22, (0, "#FFFFFF"), (1, "#E3E3E3")))
+    p.drawPath(path)
+    p.setBrush(C("#CFCFCF"))
+    p.drawPolygon(poly((15, 1.5), (15, 7), (20.5, 7)))
+    p.setPen(Qt.PenStyle.NoPen)
+    p.setBrush(lin(0, 12, 0, 20, (0, "#F0453A"), (1, "#B3140C")))
+    p.drawRoundedRect(QRectF(1.5, 12.5, 17, 8), 1.5, 1.5)
+    p.setPen(C("#FFFFFF"))
+    f = QFont("Tahoma")
+    f.setPixelSize(7)
+    f.setBold(True)
+    p.setFont(f)
+    p.drawText(QRectF(1.5, 12.5, 17, 8), Qt.AlignmentFlag.AlignCenter, "PDF")
+    p.setPen(pen("#9AA6B8", 0.9, Qt.PenCapStyle.FlatCap))
+    for y in (5, 7.5, 10):
+        p.drawLine(QPointF(7, y), QPointF(13 if y == 5 else 17.5, y))
+
+
+PAINTERS = {
+    "open": d_open, "print": d_print,
+    "back": green_orb(0), "forward": green_orb(180),
+    "prev_page": blue_orb(90), "next_page": blue_orb(-90),
+    "zoom_in": d_zoom("+"), "zoom_out": d_zoom("-"), "search": d_search, "zoom_box": d_zoombox,
+    "fit_width": d_fit_width, "fit_page": d_fit_page, "actual": d_actual,
+    "hand": d_hand, "select": d_select,
+    "rotate_cw": d_rotate(True), "rotate_ccw": d_rotate(False),
+    "sidebar": d_sidebar, "fullscreen": d_fullscreen, "present": d_present,
+    "single": d_single, "continuous": d_continuous, "facing": d_facing,
+    "info": d_info, "reload": d_reload, "copy": d_copy, "close": d_close, "app": d_app,
+}
+
+
+def pixmap(name, px):
+    pm = QPixmap(px, px)
+    pm.fill(Qt.GlobalColor.transparent)
+    p = QPainter(pm)
+    p.setRenderHint(QPainter.RenderHint.Antialiasing)
+    p.setRenderHint(QPainter.RenderHint.TextAntialiasing)
+    p.scale(px / 24.0, px / 24.0)
+    PAINTERS[name](p)
+    p.end()
+    return pm
+
+
+@lru_cache(maxsize=None)
+def icon(name):
+    ic = QIcon()
+    for px in (16, 24, 32, 48, 64, 128, 256) if name == "app" else (16, 24, 32, 48):
+        ic.addPixmap(pixmap(name, px))
+    return ic
