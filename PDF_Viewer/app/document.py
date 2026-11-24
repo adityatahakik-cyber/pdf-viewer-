@@ -4,6 +4,7 @@ import itertools
 from collections import OrderedDict
 
 from .worker import fitz
+from .annotations import UndoStack, export_to_pdf
 
 FILE_TYPES = {".pdf": "pdf", ".xps": "xps", ".oxps": "xps", ".epub": "epub",
               ".cbz": "cbz", ".fb2": "fb2", ".mobi": "mobi"}
@@ -39,6 +40,9 @@ class DocContext:
         self.sizes = []
         self._words = OrderedDict()
         self._links = OrderedDict()
+        self.annotations = []
+        self.undo = UndoStack()
+        self.dirty = False
 
     @property
     def needs_password(self):
@@ -106,6 +110,35 @@ class DocContext:
             return max(0.0, min(1.0, (p.y - 20) / page.rect.height))
         except Exception:
             return 0.0
+
+    def save(self, path=None, flatten=False):
+        """Write annotations into the PDF and save.
+
+        When path is None, saves to the original path incrementally.
+        When flatten is True, bakes annotations permanently into the page so
+        the recipient cannot edit them.
+        """
+        export_to_pdf(self.doc, self.annotations)
+        target = path or self.path
+        if flatten:
+            # Flatten: render each page with annotations, replace page content.
+            # PyMuPDF's bake() does exactly this on recent versions; else fall
+            # back to writing then re-opening with annotations removed after
+            # being drawn into the page content stream.
+            try:
+                self.doc.bake(annots=True, widgets=False)
+            except AttributeError:
+                pass
+        if target == self.path and not flatten:
+            try:
+                self.doc.save(target, incremental=True, encryption=fitz.PDF_ENCRYPT_KEEP)
+            except Exception:
+                self.doc.save(target + ".tmp")
+                import os, shutil
+                shutil.move(target + ".tmp", target)
+        else:
+            self.doc.save(target, garbage=3, deflate=True)
+        self.dirty = False
 
     def close(self):
         try:

@@ -1,7 +1,7 @@
 import os
 
 from PySide6.QtCore import Qt, Signal, QSize, QTimer, QByteArray, QRectF
-from PySide6.QtGui import QAction, QKeySequence, QActionGroup, QIntValidator, QImage, QPainter
+from PySide6.QtGui import QAction, QKeySequence, QActionGroup, QIntValidator, QImage, QPainter, QPixmap, QColor, QIcon
 from PySide6.QtWidgets import (QMainWindow, QWidget, QTabWidget, QStackedWidget, QToolBar, QLabel,
                                QLineEdit, QComboBox, QFileDialog, QMessageBox, QInputDialog, QVBoxLayout,
                                QHBoxLayout, QFrame, QPushButton, QListWidget, QListWidgetItem, QDialog,
@@ -15,6 +15,8 @@ from .panels import DocTab
 from .pdfview import PdfView
 from .pool import RenderPool
 from .worker import fitz
+from . import annotations as annots
+from .annotations import COLORS, STAMPS
 
 APP_NAME = "PDF_Viewer"
 VERSION = "1.0"
@@ -202,6 +204,7 @@ class MainWindow(QMainWindow):
 
     def _make_actions(self):
         v = lambda name: (lambda *_: self._on_view(name))
+        vt = lambda name: (lambda *_: self._on_tool(name))
         A = self._act
         self.a_open = A("&Open...", self.open_dialog, QKeySequence.StandardKey.Open, "open")
         self.a_reload = A("&Reload", self.reload_current, "F5", "reload")
@@ -231,10 +234,40 @@ class MainWindow(QMainWindow):
         self.a_select = A("&Select Tool", v("select"), "V", "select", True, "Select text")
         self.a_zbox = A("&Marquee Zoom", v("zoombox"), "Z", "zoom_box", True,
                         "Marquee zoom: drag a box to zoom into it")
+        # Markup tools
+        self.a_highlight = A("&Highlight", vt("highlight"), "Ctrl+H", "highlight", True,
+                             "Highlight text (select text, then click)")
+        self.a_underline = A("&Underline", vt("underline"), "Ctrl+U", "underline", True, "Underline text")
+        self.a_strike = A("&Strikethrough", vt("strikeout"), "Ctrl+Shift+K", "strikeout", True, "Strike through text")
+        self.a_note = A("Sticky &Note", vt("note"), "N", "note", True, "Add a sticky note")
+        self.a_typewriter = A("&Text Box", vt("typewriter"), "T", "typewriter", True, "Type text on the page")
+        self.a_pen = A("&Pen", vt("pen"), "P", "pen", True, "Freehand drawing")
+        self.a_line = A("&Line", vt("line"), None, "line", True, "Draw a line")
+        self.a_arrow = A("&Arrow", vt("arrow"), None, "arrow", True, "Draw an arrow")
+        self.a_rect_shape = A("&Rectangle", vt("rectangle"), None, "rect_shape", True, "Draw a rectangle")
+        self.a_ellipse = A("&Ellipse", vt("ellipse"), None, "ellipse", True, "Draw an ellipse")
+        self.a_cloud = A("&Cloud", vt("cloud"), "C", "cloud", True,
+                         "Draw a revision cloud (click to add points, Enter or double-click to finish)")
+        self.a_stamp = A("St&amp", vt("stamp"), None, "stamp", True, "Add a stamp")
         g2 = QActionGroup(self)
-        for a in (self.a_hand, self.a_select, self.a_zbox):
+        for a in (self.a_hand, self.a_select, self.a_zbox,
+                  self.a_highlight, self.a_underline, self.a_strike,
+                  self.a_note, self.a_typewriter, self.a_pen,
+                  self.a_line, self.a_arrow, self.a_rect_shape, self.a_ellipse,
+                  self.a_cloud, self.a_stamp):
             g2.addAction(a)
         self.a_select.setChecked(True)
+        # Save / undo / redo / flatten / delete
+        self.a_save = A("&Save", self.save_doc, QKeySequence.StandardKey.Save, "save",
+                       tip="Save annotations into the PDF")
+        self.a_save_as = A("Save &As...", self.save_as, "Ctrl+Shift+S",
+                           tip="Save a copy with a new name")
+        self.a_flatten = A("Flatten Annotations...", self.flatten_save, None, "flatten",
+                           tip="Save a copy with annotations baked into the page")
+        self.a_undo = A("&Undo", self.undo_annot, QKeySequence.StandardKey.Undo, "undo")
+        self.a_redo = A("&Redo", self.redo_annot, QKeySequence.StandardKey.Redo, "redo")
+        self.a_delete_annot = A("&Delete Annotation", self.delete_selected_annot,
+                                "Del", "delete_annot")
         self.a_first = A("&First Page", v("first"), None)
         self.a_last = A("&Last Page", v("last"), None)
         self.a_prev = A("&Previous Page", v("prev"), None, "prev_page", tip="Previous page (Left arrow)")
@@ -257,7 +290,19 @@ class MainWindow(QMainWindow):
                             self.a_fitwidth, self.a_single, self.a_cont, self.a_facing, self.a_rot_cw,
                             self.a_rot_ccw, self.a_hand, self.a_select, self.a_zbox, self.a_first,
                             self.a_last, self.a_prev, self.a_next, self.a_goto, self.a_present,
-                            self.a_find_next, self.a_find_prev]
+                            self.a_find_next, self.a_find_prev,
+                            self.a_highlight, self.a_underline, self.a_strike, self.a_note,
+                            self.a_typewriter, self.a_pen, self.a_line, self.a_arrow,
+                            self.a_rect_shape, self.a_ellipse, self.a_cloud, self.a_stamp,
+                            self.a_save, self.a_save_as, self.a_flatten]
+        self.markup_tool_actions = {
+            "highlight": self.a_highlight, "underline": self.a_underline,
+            "strikeout": self.a_strike, "note": self.a_note,
+            "typewriter": self.a_typewriter, "pen": self.a_pen,
+            "line": self.a_line, "arrow": self.a_arrow,
+            "rectangle": self.a_rect_shape, "ellipse": self.a_ellipse,
+            "cloud": self.a_cloud, "stamp": self.a_stamp,
+        }
         self.context_actions = [self.a_copy, self.a_selall, None, self.a_hand, self.a_select, self.a_zbox,
                                 None, self.a_zin, self.a_zout, self.a_fitpage, self.a_fitwidth, None,
                                 self.a_rot_cw, self.a_rot_ccw, None, self.a_print, self.a_props]
@@ -271,13 +316,25 @@ class MainWindow(QMainWindow):
         m.addAction(self.a_reload)
         m.addAction(self.a_close)
         m.addSeparator()
+        m.addAction(self.a_save)
+        m.addAction(self.a_save_as)
+        m.addAction(self.a_flatten)
+        m.addSeparator()
         m.addAction(self.a_print)
         m.addSeparator()
         m.addAction(self.a_props)
         m.addSeparator()
         m.addAction(self.a_exit)
         m = mb.addMenu("&Edit")
-        for a in (self.a_copy, self.a_selall, None, self.a_find, self.a_find_next, self.a_find_prev):
+        for a in (self.a_undo, self.a_redo, None, self.a_copy, self.a_selall, None,
+                  self.a_delete_annot, None, self.a_find, self.a_find_next, self.a_find_prev):
+            m.addSeparator() if a is None else m.addAction(a)
+        m = mb.addMenu("&Markup")
+        for a in (self.a_highlight, self.a_underline, self.a_strike, None,
+                  self.a_note, self.a_typewriter, None,
+                  self.a_pen, self.a_line, self.a_arrow, None,
+                  self.a_rect_shape, self.a_ellipse, self.a_cloud, None,
+                  self.a_stamp):
             m.addSeparator() if a is None else m.addAction(a)
         m = mb.addMenu("&View")
         for a in (self.a_zin, self.a_zout, self.a_actual, self.a_fitpage, self.a_fitwidth, None,
@@ -340,6 +397,47 @@ class MainWindow(QMainWindow):
         tb.addAction(self.a_hand)
         tb.addAction(self.a_zbox)
         tb.addSeparator()
+        # Markup section
+        tb.addAction(self.a_highlight)
+        tb.addAction(self.a_underline)
+        tb.addAction(self.a_strike)
+        tb.addSeparator()
+        tb.addAction(self.a_note)
+        tb.addAction(self.a_typewriter)
+        tb.addSeparator()
+        tb.addAction(self.a_pen)
+        tb.addAction(self.a_line)
+        tb.addAction(self.a_arrow)
+        tb.addAction(self.a_rect_shape)
+        tb.addAction(self.a_ellipse)
+        tb.addAction(self.a_cloud)
+        tb.addSeparator()
+        tb.addAction(self.a_stamp)
+        # colour picker
+        self.color_box = QComboBox()
+        self.color_box.setFixedWidth(84)
+        self.color_box.setToolTip("Markup colour")
+        for name in ("red", "yellow", "green", "blue", "orange", "pink", "black"):
+            pm = QPixmap(14, 14)
+            pm.fill(QColor(int(COLORS[name][0]*255), int(COLORS[name][1]*255), int(COLORS[name][2]*255)))
+            self.color_box.addItem(QIcon(pm), name.title(), name)
+        self.color_box.setCurrentText("Red")
+        self.color_box.currentIndexChanged.connect(self._color_changed)
+        tb.addWidget(self.color_box)
+        # stamp picker
+        self.stamp_box = QComboBox()
+        self.stamp_box.setFixedWidth(100)
+        self.stamp_box.setToolTip("Stamp type")
+        for name in STAMPS:
+            self.stamp_box.addItem(name)
+        self.stamp_box.currentIndexChanged.connect(self._stamp_changed)
+        tb.addWidget(self.stamp_box)
+        tb.addSeparator()
+        tb.addAction(self.a_save)
+        tb.addAction(self.a_undo)
+        tb.addAction(self.a_redo)
+        tb.addAction(self.a_delete_annot)
+        tb.addSeparator()
         tb.addAction(self.a_rot_ccw)
         tb.addAction(self.a_rot_cw)
         tb.addSeparator()
@@ -386,6 +484,82 @@ class MainWindow(QMainWindow):
     def view(self):
         t = self.tab()
         return t.view if t else None
+
+    def _sync_tool(self, name):
+        action = {"hand": self.a_hand, "select": self.a_select, "zoombox": self.a_zbox}
+        action.update(self.markup_tool_actions)
+        if name in action:
+            action[name].setChecked(True)
+
+    def _on_tool(self, name):
+        v = self.view()
+        if v is None: return
+        v.set_tool(name)
+        v.setFocus()
+        self._update_ui()
+
+    def _color_changed(self, _):
+        v = self.view()
+        if v is None: return
+        name = self.color_box.currentData() or "red"
+        v.annot_color = name
+
+    def _stamp_changed(self, _):
+        v = self.view()
+        if v is None: return
+        v.annot_stamp = self.stamp_box.currentText()
+
+    def save_doc(self):
+        t = self.tab()
+        if not t: return
+        try:
+            t.ctx.save()
+            self.st_msg.setText("Saved %s" % t.ctx.name)
+        except Exception as e:
+            QMessageBox.warning(self.window(), APP_NAME,
+                                "Could not save: %s" % e)
+
+    def save_as(self):
+        t = self.tab()
+        if not t: return
+        from PySide6.QtWidgets import QFileDialog
+        start = os.path.splitext(t.ctx.path)[0] + " - marked.pdf"
+        path, _ = QFileDialog.getSaveFileName(self.window(), "Save As", start, "PDF files (*.pdf)")
+        if not path: return
+        if not path.lower().endswith(".pdf"): path += ".pdf"
+        try:
+            t.ctx.save(path)
+            self.st_msg.setText("Saved as %s" % os.path.basename(path))
+        except Exception as e:
+            QMessageBox.warning(self.window(), APP_NAME, "Could not save: %s" % e)
+
+    def flatten_save(self):
+        t = self.tab()
+        if not t: return
+        from PySide6.QtWidgets import QFileDialog
+        start = os.path.splitext(t.ctx.path)[0] + " - flattened.pdf"
+        path, _ = QFileDialog.getSaveFileName(self.window(), "Flatten and Save",
+                                              start, "PDF files (*.pdf)")
+        if not path: return
+        if not path.lower().endswith(".pdf"): path += ".pdf"
+        try:
+            t.ctx.save(path, flatten=True)
+            self.st_msg.setText("Flattened copy saved as %s" % os.path.basename(path))
+        except Exception as e:
+            QMessageBox.warning(self.window(), APP_NAME,
+                                "Could not flatten: %s" % e)
+
+    def undo_annot(self):
+        v = self.view()
+        if v: v.undo_annot()
+
+    def redo_annot(self):
+        v = self.view()
+        if v: v.redo_annot()
+
+    def delete_selected_annot(self):
+        v = self.view()
+        if v: v.delete_selected_annot()
 
     def _on_view(self, name):
         v = self.view()
@@ -519,11 +693,27 @@ class MainWindow(QMainWindow):
         v.toolChanged.connect(lambda _: cur() and self._update_ui())
         v.selectionChanged.connect(lambda _: cur() and self._update_ui())
         v.cursorInfo.connect(lambda info: cur() and self._cursor(info))
+        v.annotationsChanged.connect(lambda: cur() and self._update_ui())
+        v.toolChanged.connect(lambda name: cur() and self._sync_tool(name))
 
     def close_tab(self, index):
         if index < 0:
             return
         tab = self.tabs.widget(index)
+        if tab.ctx.dirty:
+            resp = QMessageBox.question(self.window(), APP_NAME,
+                "There are unsaved annotations in %s.\nSave before closing?" % tab.ctx.name,
+                QMessageBox.StandardButton.Save | QMessageBox.StandardButton.Discard
+                | QMessageBox.StandardButton.Cancel,
+                QMessageBox.StandardButton.Save)
+            if resp == QMessageBox.StandardButton.Cancel:
+                return
+            if resp == QMessageBox.StandardButton.Save:
+                try:
+                    tab.ctx.save()
+                except Exception as e:
+                    QMessageBox.warning(self.window(), APP_NAME, "Save failed: %s" % e)
+                    return
         self.settings.set_file_state(tab.ctx.path, tab.view.state())
         self.tabs.removeTab(index)
         tab.shutdown()
@@ -579,6 +769,16 @@ class MainWindow(QMainWindow):
         self.a_copy.setEnabled(has and v.has_selection())
         self.a_back.setEnabled(has and v.can_back())
         self.a_fwd.setEnabled(has and v.can_forward())
+        if has:
+            self.a_undo.setEnabled(v.ctx.undo.can_undo())
+            self.a_redo.setEnabled(v.ctx.undo.can_redo())
+            self.a_delete_annot.setEnabled(v.selected_annot is not None)
+            self.a_save.setEnabled(v.ctx.dirty)
+        else:
+            self.a_undo.setEnabled(False)
+            self.a_redo.setEnabled(False)
+            self.a_delete_annot.setEnabled(False)
+            self.a_save.setEnabled(False)
         if not has:
             self.page_edit.setText("")
             self.page_total.setText(" / 0 ")

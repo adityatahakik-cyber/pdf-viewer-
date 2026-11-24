@@ -1,4 +1,4 @@
-PDF_Viewer 1.0
+PDF_Viewer 2.0 (Phase 2 - markup)
 Offline PDF viewer for Windows and macOS, with a Windows XP look.
 
 
@@ -48,7 +48,7 @@ building the standalone app.
 
 
 ====================================================================
- WHAT IT DOES  (Phase 1)
+ WHAT IT DOES
 ====================================================================
 Open (menu, drag-and-drop, double-click, recent list), tabs, fast
 tiled rendering in background processes, zoom (presets, Ctrl/Cmd +
@@ -59,6 +59,16 @@ links, back/forward, print, document properties, password PDFs,
 full screen, presentation mode, remembers the page and zoom of
 every file, page size + cursor X/Y in mm on the status bar.
 Press F1 inside the app for all keyboard shortcuts.
+
+Phase 2 markup tools:
+Highlight (Ctrl+H), underline (Ctrl+U), strikethrough (Ctrl+Shift+K),
+sticky notes (N), text boxes (T), freehand pen (P), line, arrow,
+rectangle, ellipse, revision cloud (C), stamps (APPROVED, REJECTED,
+DRAFT, FOR REVIEW). Pick a colour from the toolbar dropdown.
+All markup saves into the PDF as standard annotations - Adobe Reader
+and every other PDF viewer will see them. Ctrl+Z / Ctrl+Y undo and redo.
+Save with Ctrl+S, or File > Flatten to bake the markup permanently
+into the page before sending to a supplier.
 
 
 ====================================================================

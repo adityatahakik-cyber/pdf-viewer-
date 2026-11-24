@@ -394,3 +394,238 @@ def icon(name):
     for px in (16, 24, 32, 48, 64, 128, 256) if name == "app" else (16, 24, 32, 48):
         ic.addPixmap(pixmap(name, px))
     return ic
+
+
+# ========================================================================
+# Markup-tool icons (Phase 2)
+# ========================================================================
+def _marker_tip(p, col):
+    """Common marker body for highlight/underline/strike icons."""
+    path = QPainterPath()
+    path.moveTo(5, 17); path.lineTo(2, 20); path.lineTo(2, 22); path.lineTo(4, 22)
+    path.lineTo(7, 19); path.closeSubpath()
+    p.setPen(pen("#333333", 0.8))
+    p.setBrush(C("#F7E6B5"))
+    p.drawPath(path)
+    p.setPen(pen("#333333", 0.6))
+    p.setBrush(lin(10, 2, 20, 15, (0, "#CFCFCF"), (1, "#8B8B8B")))
+    path2 = QPainterPath()
+    path2.moveTo(7, 19); path2.lineTo(18, 7); path2.lineTo(22, 10); path2.lineTo(11, 22)
+    path2.closeSubpath()
+    p.drawPath(path2)
+    p.setBrush(C(col))
+    p.drawPolygon(poly((5, 17), (2, 20), (4, 22), (7, 19)))
+
+
+def d_highlight(p):
+    _marker_tip(p, "#F7D738")
+    p.setPen(pen("#333333", 0.8))
+    p.setBrush(C("#FBE55A"))
+    p.drawRect(QRectF(3, 23.3, 18, 0.7))
+
+
+def d_underline(p):
+    f = QFont("Tahoma"); f.setPixelSize(13); f.setBold(True)
+    p.setFont(f); p.setPen(C("#1C1C1C"))
+    p.drawText(QRectF(3, 2, 18, 15), Qt.AlignmentFlag.AlignCenter, "U")
+    p.setPen(pen("#1C58CF", 2.2, Qt.PenCapStyle.FlatCap))
+    p.drawLine(QPointF(5, 20), QPointF(19, 20))
+
+
+def d_strike(p):
+    f = QFont("Tahoma"); f.setPixelSize(13); f.setBold(True)
+    p.setFont(f); p.setPen(C("#1C1C1C"))
+    p.drawText(QRectF(3, 4, 18, 15), Qt.AlignmentFlag.AlignCenter, "S")
+    p.setPen(pen("#B52A1C", 2.2, Qt.PenCapStyle.FlatCap))
+    p.drawLine(QPointF(4, 12.5), QPointF(20, 12.5))
+
+
+def d_note(p):
+    p.setPen(pen("#AF8A1E", 1))
+    p.setBrush(lin(0, 2, 0, 20, (0, "#FFF08A"), (1, "#F5C73A")))
+    p.drawRoundedRect(QRectF(3, 3, 17, 15), 1.5, 1.5)
+    p.setPen(pen("#9A7918", 0.9, Qt.PenCapStyle.FlatCap))
+    for y in (7, 10, 13):
+        p.drawLine(QPointF(6, y), QPointF(17, y))
+    # dog-ear fold
+    p.setPen(pen("#AF8A1E", 1))
+    p.setBrush(C("#F5C73A"))
+    p.drawPolygon(poly((14, 18), (20, 18), (20, 24), (14, 24), (14, 20)))
+
+
+def d_typewriter(p):
+    f = QFont("Courier"); f.setPixelSize(14); f.setBold(True)
+    p.setFont(f); p.setPen(C("#1C1C1C"))
+    p.drawText(QRectF(3, 4, 18, 14), Qt.AlignmentFlag.AlignCenter, "T")
+    p.setPen(pen("#1C1C1C", 1.3, Qt.PenCapStyle.FlatCap))
+    p.drawLine(QPointF(7, 20), QPointF(17, 20))
+    p.drawLine(QPointF(7, 20), QPointF(7, 22))
+    p.drawLine(QPointF(17, 20), QPointF(17, 22))
+
+
+def d_pen(p):
+    p.setPen(pen("#333333", 0.8))
+    p.setBrush(lin(2, 2, 20, 20, (0, "#E8E8E8"), (1, "#8C8C8C")))
+    path = QPainterPath()
+    path.moveTo(16, 3); path.lineTo(22, 9); path.lineTo(9, 22); path.lineTo(3, 22)
+    path.lineTo(3, 16); path.closeSubpath()
+    p.drawPath(path)
+    p.setBrush(C("#C82A2A"))
+    p.drawPolygon(poly((3, 22), (3, 18), (7, 22)))
+    p.setPen(pen("#333333", 0.8))
+    p.setBrush(C("#4A7FD8"))
+    p.drawPolygon(poly((14, 5), (19, 10), (15, 14), (10, 9)))
+
+
+def d_line(p):
+    p.setPen(pen("#1C1C1C", 2.2, Qt.PenCapStyle.RoundCap))
+    p.drawLine(QPointF(4, 20), QPointF(20, 4))
+
+
+def d_arrow(p):
+    import math
+    p.setPen(pen("#1C58CF", 2.2, Qt.PenCapStyle.FlatCap))
+    p.drawLine(QPointF(4, 20), QPointF(18, 6))
+    p.setBrush(C("#1C58CF"))
+    ang = math.atan2(-14, 14)
+    for a in (ang + 2.5, ang - 2.5):
+        p.drawLine(QPointF(18, 6), QPointF(18 + math.cos(a) * 5, 6 + math.sin(a) * 5))
+
+
+def d_rect_shape(p):
+    p.setPen(pen("#1C1C1C", 1.8))
+    p.setBrush(Qt.BrushStyle.NoBrush)
+    p.drawRect(QRectF(3.5, 5.5, 17, 13))
+
+
+def d_ellipse(p):
+    p.setPen(pen("#1C1C1C", 1.8))
+    p.setBrush(Qt.BrushStyle.NoBrush)
+    p.drawEllipse(QRectF(3, 5, 18, 14))
+
+
+def d_cloud(p):
+    p.setPen(pen("#B52A1C", 1.6))
+    p.setBrush(Qt.BrushStyle.NoBrush)
+    path = QPainterPath()
+    path.moveTo(4, 14)
+    path.cubicTo(1, 12, 3, 7, 7, 8)
+    path.cubicTo(7, 4, 13, 3, 14, 7)
+    path.cubicTo(17, 4, 22, 6, 21, 10)
+    path.cubicTo(24, 12, 22, 17, 18, 16)
+    path.cubicTo(17, 20, 10, 20, 9, 17)
+    path.cubicTo(5, 19, 2, 17, 4, 14)
+    path.closeSubpath()
+    p.drawPath(path)
+
+
+def d_stamp(p):
+    p.setPen(pen("#1C1C1C", 0.8))
+    p.setBrush(lin(0, 10, 0, 22, (0, "#E8E8E8"), (1, "#9C9C9C")))
+    p.drawRoundedRect(QRectF(5.5, 9.5, 13, 9), 1, 1)
+    p.setPen(pen("#1C1C1C", 1.5))
+    p.drawLine(QPointF(12, 9.5), QPointF(12, 5))
+    p.drawLine(QPointF(10.5, 5), QPointF(13.5, 5))
+    # stamp impression
+    p.setPen(Qt.PenStyle.NoPen)
+    p.setBrush(C("#C82A2A"))
+    p.drawRoundedRect(QRectF(3, 19, 18, 3.5), 1, 1)
+
+
+def d_undo(p):
+    p.setPen(pen("#1C58CF", 2.2))
+    p.setBrush(Qt.BrushStyle.NoBrush)
+    path = QPainterPath()
+    path.arcMoveTo(QRectF(3, 4, 18, 18), 150)
+    path.arcTo(QRectF(3, 4, 18, 18), 150, -200)
+    p.drawPath(path)
+    p.setBrush(C("#1C58CF"))
+    p.setPen(pen("#1C58CF", 1))
+    p.drawPolygon(poly((2.5, 10), (8, 5), (8, 12)))
+
+
+def d_redo(p):
+    p.setPen(pen("#1C58CF", 2.2))
+    p.setBrush(Qt.BrushStyle.NoBrush)
+    path = QPainterPath()
+    path.arcMoveTo(QRectF(3, 4, 18, 18), 30)
+    path.arcTo(QRectF(3, 4, 18, 18), 30, 200)
+    p.drawPath(path)
+    p.setBrush(C("#1C58CF"))
+    p.setPen(pen("#1C58CF", 1))
+    p.drawPolygon(poly((21.5, 10), (16, 5), (16, 12)))
+
+
+def d_save(p):
+    p.setPen(pen("#1C1C1C", 1))
+    p.setBrush(lin(2, 2, 22, 22, (0, "#6AA3F0"), (1, "#1C58CF")))
+    p.drawRoundedRect(QRectF(2.5, 2.5, 19, 19), 1.5, 1.5)
+    # label area
+    p.setBrush(C("#FFFFFF"))
+    p.drawRect(QRectF(5, 11, 14, 9))
+    p.setPen(pen("#9AA6B8", 0.8))
+    for y in (13.5, 15.5, 17.5):
+        p.drawLine(QPointF(7, y), QPointF(17, y))
+    # metallic shutter
+    p.setPen(pen("#1C1C1C", 1))
+    p.setBrush(C("#E8E8E8"))
+    p.drawRect(QRectF(7, 2.5, 10, 5.5))
+    p.setBrush(C("#1C1C1C"))
+    p.drawRect(QRectF(13, 3.5, 2, 4))
+
+
+def d_comments(p):
+    p.setPen(pen("#1C58CF", 1))
+    p.setBrush(lin(0, 2, 0, 20, (0, "#FFFFFF"), (1, "#D9E4F8")))
+    path = QPainterPath()
+    path.addRoundedRect(QRectF(2, 3, 20, 14), 3, 3)
+    p.drawPath(path)
+    # tail
+    p.setPen(Qt.PenStyle.NoPen)
+    p.setBrush(C("#D9E4F8"))
+    p.drawPolygon(poly((7, 16), (10, 21), (12, 16)))
+    p.setPen(pen("#1C58CF", 1))
+    p.drawPolyline(QPolygonF([QPointF(7, 16.2), QPointF(10, 21), QPointF(12, 16.2)]))
+    p.setPen(pen("#1C58CF", 0.8))
+    for y in (7, 10, 13):
+        p.drawLine(QPointF(5, y), QPointF(18, y))
+
+
+def d_delete_annot(p):
+    p.setPen(pen("#B52A1C", 1.5))
+    p.setBrush(lin(0, 2, 0, 22, (0, "#F0F0F0"), (1, "#C5C5C5")))
+    p.drawRoundedRect(QRectF(5, 5, 14, 17), 1.5, 1.5)
+    p.setPen(Qt.PenStyle.NoPen)
+    p.setBrush(C("#B52A1C"))
+    p.drawRect(QRectF(3.5, 3, 17, 2))
+    p.drawRect(QRectF(9, 1.5, 6, 2.5))
+    p.setPen(pen("#FFFFFF", 1.3, Qt.PenCapStyle.FlatCap))
+    for x in (9, 12, 15):
+        p.drawLine(QPointF(x, 9), QPointF(x, 18))
+
+
+def d_flatten(p):
+    p.setPen(pen("#1C1C1C", 1))
+    p.setBrush(C("#FFFFFF"))
+    p.drawRect(QRectF(3, 3, 18, 14))
+    p.setPen(pen("#F7D738", 0))
+    p.setBrush(C("#F7D738"))
+    p.drawRect(QRectF(6, 6, 12, 2))
+    p.setBrush(C("#C82A2A"))
+    p.drawRect(QRectF(6, 10, 7, 1.5))
+    p.setPen(pen("#1C1C1C", 1.5, Qt.PenCapStyle.FlatCap))
+    p.drawLine(QPointF(4, 20), QPointF(20, 20))
+    p.setBrush(C("#1C1C1C"))
+    p.drawPolygon(poly((10, 20), (14, 20), (12, 23)))
+
+
+# Register new icons
+PAINTERS.update({
+    "highlight": d_highlight, "underline": d_underline, "strikeout": d_strike,
+    "note": d_note, "typewriter": d_typewriter, "pen": d_pen,
+    "line": d_line, "arrow": d_arrow, "rect_shape": d_rect_shape,
+    "ellipse": d_ellipse, "cloud": d_cloud, "stamp": d_stamp,
+    "undo": d_undo, "redo": d_redo, "save": d_save,
+    "comments_tab": d_comments, "delete_annot": d_delete_annot,
+    "flatten": d_flatten,
+})

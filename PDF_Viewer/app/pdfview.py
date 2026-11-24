@@ -4,10 +4,17 @@ import bisect
 from collections import OrderedDict
 
 from PySide6.QtCore import Qt, Signal, QRectF, QPointF, QRect, QPoint, QSize, QTimer, QUrl
-from PySide6.QtGui import QPainter, QColor, QPixmap, QImage, QPen, QDesktopServices, QGuiApplication
+from PySide6.QtGui import (QPainter, QColor, QPixmap, QImage, QPen, QDesktopServices,
+                           QGuiApplication, QPainterPath, QPolygonF, QFont)
 from PySide6.QtWidgets import QAbstractScrollArea, QFrame, QRubberBand, QToolTip, QMenu
 
 from .pool import PRIO_VISIBLE, PRIO_BACKGROUND
+from . import annotations as annots
+from .annotations import (TOOL_SELECT, TOOL_HAND, TOOL_ZOOMBOX, TOOL_HIGHLIGHT,
+    TOOL_UNDERLINE, TOOL_STRIKEOUT, TOOL_NOTE, TOOL_TYPEWRITER, TOOL_PEN,
+    TOOL_LINE, TOOL_ARROW, TOOL_RECT, TOOL_ELLIPSE, TOOL_CLOUD, TOOL_STAMP,
+    TEXT_TOOLS, CLICK_TOOLS, DRAG_TOOLS, STROKE_TOOLS, COLORS, STAMPS,
+    STAMP_COLORS, HIGHLIGHT_OPACITY, AddAnnotation, DeleteAnnotation, make)
 
 TILE = 512
 PREVIEW_PX = 640
@@ -48,6 +55,7 @@ class PdfView(QAbstractScrollArea):
     toolChanged = Signal(str)
     navChanged = Signal()
     exitRequested = Signal()
+    annotationsChanged = Signal()
 
     def __init__(self, ctx, pool, presentation=False, parent=None):
         super().__init__(parent)
@@ -77,6 +85,14 @@ class PdfView(QAbstractScrollArea):
         self.pending_state = None
         self.context_actions = []
         self._sent = {}
+        # markup tool state
+        self.annot_color = "red"
+        self.annot_width = annots.DEFAULT_LINE_WIDTH
+        self.annot_stamp = "APPROVED"
+        self.selected_annot = None
+        self._active_stroke = None   # for pen
+        self._active_shape = None    # current drag preview
+        self._cloud_points = []
         self._drag = None
         self._rubber = None
         self._last_mouse = None
@@ -534,6 +550,24 @@ class PdfView(QAbstractScrollArea):
         self._sent.clear()
 
     def _paint_overlays(self, p, pno, pr):
+        # existing annotations saved in the document context
+        if self.ctx.annotations:
+            for a in self.ctx.annotations:
+                if a["page"] == pno:
+                    self._paint_annotation(p, a, pno, pr)
+        # active drag preview (shape being drawn)
+        if self._active_shape and self._active_shape.get("page") == pno:
+            self._paint_annotation(p, self._active_shape, pno, pr, preview=True)
+        # active freehand stroke
+        if self._active_stroke and self._active_stroke.get("page") == pno:
+            self._paint_annotation(p, self._active_stroke, pno, pr, preview=True)
+        # cloud polygon in progress
+        if self.tool == TOOL_CLOUD and self._cloud_points and                 (not self._cloud_points or self._cloud_points[0][2] == pno):
+            self._paint_cloud_progress(p, pno, pr)
+        # selected annotation handles
+        if self.selected_annot is not None and self.selected_annot.get("page") == pno:
+            self._paint_selection(p, self.selected_annot, pno, pr)
+        # search hits
         hits = self.hits_by_page.get(pno)
         if hits:
             p.setPen(Qt.PenStyle.NoPen)
@@ -546,6 +580,229 @@ class PdfView(QAbstractScrollArea):
             p.setBrush(SEL_FILL)
             for rect in rects:
                 p.drawRect(self.page_to_vp(pno, rect, pr))
+
+    # ------------------------------------------------------------------
+    # annotation painting
+    # ------------------------------------------------------------------
+    def _annot_color(self, a):
+        rgb = a.get("color_rgb") or COLORS.get(a.get("color", "red"), (1, 0, 0))
+        return QColor(int(rgb[0] * 255), int(rgb[1] * 255), int(rgb[2] * 255))
+
+    def _paint_cloud_progress(self, p, pno, pr):
+        pts = [(x, y) for (x, y, pg) in self._cloud_points if pg == pno]
+        if not pts:
+            return
+        p.setPen(QPen(QColor("#1C58CF"), 1.5, Qt.PenStyle.DashLine))
+        p.setBrush(Qt.BrushStyle.NoBrush)
+        vps = [self.page_to_vp(pno, (x, y, x, y), pr).center() for (x, y) in pts]
+        for i in range(len(vps) - 1):
+            p.drawLine(vps[i], vps[i + 1])
+        p.setBrush(QColor("#1C58CF"))
+        p.setPen(Qt.PenStyle.NoPen)
+        for v in vps:
+            p.drawEllipse(v, 3, 3)
+
+    def _paint_annotation(self, p, a, pno, pr, preview=False):
+        k = a["kind"]
+        col = self._annot_color(a)
+        w = float(a.get("width", annots.DEFAULT_LINE_WIDTH))
+        opacity = float(a.get("opacity", 1.0))
+        p.save()
+        p.setOpacity(opacity * (0.7 if preview else 1.0))
+
+        if k == TOOL_HIGHLIGHT:
+            fill = QColor(col); fill.setAlphaF(HIGHLIGHT_OPACITY)
+            p.setPen(Qt.PenStyle.NoPen); p.setBrush(fill)
+            for q in a.get("quads", []):
+                p.drawRect(self.page_to_vp(pno, q, pr))
+        elif k == TOOL_UNDERLINE:
+            p.setPen(QPen(col, max(1.2, w), Qt.PenStyle.SolidLine, Qt.PenCapStyle.FlatCap))
+            for q in a.get("quads", []):
+                r = self.page_to_vp(pno, q, pr)
+                p.drawLine(QPointF(r.left(), r.bottom() - 1), QPointF(r.right(), r.bottom() - 1))
+        elif k == TOOL_STRIKEOUT:
+            p.setPen(QPen(col, max(1.2, w), Qt.PenStyle.SolidLine, Qt.PenCapStyle.FlatCap))
+            for q in a.get("quads", []):
+                r = self.page_to_vp(pno, q, pr)
+                y = r.center().y()
+                p.drawLine(QPointF(r.left(), y), QPointF(r.right(), y))
+        elif k == TOOL_NOTE:
+            x, y = a["point"]
+            c = self.page_to_vp(pno, (x, y, x + 1, y + 1), pr).topLeft()
+            self._draw_note_icon(p, c, col)
+        elif k == TOOL_TYPEWRITER:
+            r = self.page_to_vp(pno, a["rect"], pr)
+            p.setPen(col)
+            f = QFont("Arial"); f.setPixelSize(max(9, int(a.get("fontsize", 11) * self._scale() / self._ppp())))
+            p.setFont(f)
+            p.drawText(r, Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop
+                       | Qt.TextFlag.TextWordWrap, a.get("text", ""))
+        elif k == TOOL_PEN:
+            p.setPen(QPen(col, max(1.2, w * self._scale() / self._ppp()),
+                          Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin))
+            p.setBrush(Qt.BrushStyle.NoBrush)
+            for stroke in a.get("strokes", []):
+                if len(stroke) < 2: continue
+                path = QPainterPath()
+                pts = [self.page_to_vp(pno, (x, y, x, y), pr).center() for (x, y) in stroke]
+                path.moveTo(pts[0])
+                for pt in pts[1:]:
+                    path.lineTo(pt)
+                p.drawPath(path)
+        elif k == TOOL_LINE:
+            p.setPen(QPen(col, max(1.2, w * self._scale() / self._ppp()),
+                          Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
+            x1, y1 = a["p1"]; x2, y2 = a["p2"]
+            a1 = self.page_to_vp(pno, (x1, y1, x1, y1), pr).center()
+            a2 = self.page_to_vp(pno, (x2, y2, x2, y2), pr).center()
+            p.drawLine(a1, a2)
+        elif k == TOOL_ARROW:
+            import math
+            p.setPen(QPen(col, max(1.2, w * self._scale() / self._ppp()),
+                          Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
+            x1, y1 = a["p1"]; x2, y2 = a["p2"]
+            a1 = self.page_to_vp(pno, (x1, y1, x1, y1), pr).center()
+            a2 = self.page_to_vp(pno, (x2, y2, x2, y2), pr).center()
+            p.drawLine(a1, a2)
+            # arrow head
+            ang = math.atan2(a2.y() - a1.y(), a2.x() - a1.x())
+            head = max(8, w * 4 * self._scale() / self._ppp())
+            p.setBrush(col)
+            pts = [a2,
+                   QPointF(a2.x() - head * math.cos(ang - 0.5),
+                           a2.y() - head * math.sin(ang - 0.5)),
+                   QPointF(a2.x() - head * math.cos(ang + 0.5),
+                           a2.y() - head * math.sin(ang + 0.5))]
+            p.drawPolygon(QPolygonF(pts))
+        elif k == TOOL_RECT:
+            r = self.page_to_vp(pno, a["rect"], pr)
+            p.setPen(QPen(col, max(1.2, w * self._scale() / self._ppp())))
+            p.setBrush(Qt.BrushStyle.NoBrush)
+            p.drawRect(r)
+        elif k == TOOL_ELLIPSE:
+            r = self.page_to_vp(pno, a["rect"], pr)
+            p.setPen(QPen(col, max(1.2, w * self._scale() / self._ppp())))
+            p.setBrush(Qt.BrushStyle.NoBrush)
+            p.drawEllipse(r)
+        elif k == TOOL_CLOUD:
+            self._draw_cloud(p, a, pno, pr, col, w)
+        elif k == TOOL_STAMP:
+            self._draw_stamp(p, a, pno, pr)
+
+        p.restore()
+
+    def _draw_note_icon(self, p, c, col):
+        size = 18
+        p.setPen(QPen(QColor("#AF8A1E"), 1))
+        g = QColor(col); g.setAlphaF(0.95)
+        p.setBrush(g)
+        path = QPainterPath()
+        path.addRoundedRect(QRectF(c.x(), c.y() - size, size, size), 2, 2)
+        p.drawPath(path)
+        p.setPen(QPen(QColor(0, 0, 0, 120), 0.8))
+        for i in range(3):
+            y = c.y() - size + 5 + i * 4
+            p.drawLine(QPointF(c.x() + 3, y), QPointF(c.x() + size - 3, y))
+
+    def _draw_cloud(self, p, a, pno, pr, col, w):
+        pts = a.get("points", [])
+        if len(pts) < 3:
+            return
+        vps = [self.page_to_vp(pno, (x, y, x, y), pr).center() for (x, y) in pts]
+        p.setPen(QPen(col, max(1.2, w * self._scale() / self._ppp()),
+                      Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin))
+        p.setBrush(Qt.BrushStyle.NoBrush)
+        import math
+        path = QPainterPath()
+        n = len(vps)
+        for i in range(n):
+            s1 = vps[i]
+            s2 = vps[(i + 1) % n]
+            dx, dy = s2.x() - s1.x(), s2.y() - s1.y()
+            dist = math.hypot(dx, dy)
+            if dist < 1:
+                continue
+            bumps = max(1, int(dist / 18))
+            step = 1.0 / bumps
+            for j in range(bumps):
+                t0 = j * step; t1 = (j + 1) * step
+                p0 = QPointF(s1.x() + dx * t0, s1.y() + dy * t0)
+                p1 = QPointF(s1.x() + dx * t1, s1.y() + dy * t1)
+                mid = QPointF((p0.x() + p1.x()) / 2, (p0.y() + p1.y()) / 2)
+                r = math.hypot(p1.x() - p0.x(), p1.y() - p0.y()) / 2
+                # push outward (perpendicular)
+                nx, ny = -dy / dist, dx / dist
+                cx = mid.x() + nx * r * 0.9
+                cy = mid.y() + ny * r * 0.9
+                rect = QRectF(cx - r, cy - r, r * 2, r * 2)
+                if i == 0 and j == 0:
+                    path.moveTo(p0)
+                path.arcTo(rect, math.degrees(math.atan2(cy - p0.y(), p0.x() - cx)), -200)
+        p.drawPath(path)
+
+    def _draw_stamp(self, p, a, pno, pr):
+        r = self.page_to_vp(pno, a["rect"], pr)
+        name = a.get("stamp", "DRAFT")
+        rgb = STAMP_COLORS.get(name, (0.5, 0.5, 0.5))
+        col = QColor(int(rgb[0] * 255), int(rgb[1] * 255), int(rgb[2] * 255))
+        p.setPen(QPen(col, 2.5))
+        p.setBrush(Qt.BrushStyle.NoBrush)
+        p.drawRoundedRect(r.adjusted(2, 2, -2, -2), 3, 3)
+        p.setPen(col)
+        f = QFont("Arial Black"); f.setBold(True)
+        f.setPixelSize(max(10, int(min(r.width(), r.height() * 2.5) / max(6, len(name)))))
+        p.setFont(f)
+        p.drawText(r, Qt.AlignmentFlag.AlignCenter, name)
+
+    def _paint_selection(self, p, a, pno, pr):
+        r = self._annot_rect(a, pno, pr)
+        if r is None:
+            return
+        p.setPen(QPen(QColor("#1C58CF"), 1, Qt.PenStyle.DashLine))
+        p.setBrush(Qt.BrushStyle.NoBrush)
+        p.drawRect(r.adjusted(-3, -3, 3, 3))
+
+    def _annot_rect(self, a, pno, pr):
+        k = a["kind"]
+        if k in (TOOL_HIGHLIGHT, TOOL_UNDERLINE, TOOL_STRIKEOUT):
+            quads = a.get("quads", [])
+            if not quads: return None
+            xs = [q[0] for q in quads] + [q[2] for q in quads]
+            ys = [q[1] for q in quads] + [q[3] for q in quads]
+            return self.page_to_vp(pno, (min(xs), min(ys), max(xs), max(ys)), pr)
+        if k == TOOL_NOTE:
+            x, y = a["point"]
+            r = self.page_to_vp(pno, (x, y, x, y), pr)
+            return QRectF(r.left(), r.top() - 18, 18, 18)
+        if k in (TOOL_RECT, TOOL_ELLIPSE, TOOL_TYPEWRITER, TOOL_STAMP):
+            return self.page_to_vp(pno, a["rect"], pr)
+        if k in (TOOL_LINE, TOOL_ARROW):
+            x1, y1 = a["p1"]; x2, y2 = a["p2"]
+            return self.page_to_vp(pno, (min(x1, x2), min(y1, y2), max(x1, x2), max(y1, y2)), pr)
+        if k == TOOL_PEN:
+            xs = [x for s in a.get("strokes", []) for (x, _) in s]
+            ys = [y for s in a.get("strokes", []) for (_, y) in s]
+            if not xs: return None
+            return self.page_to_vp(pno, (min(xs), min(ys), max(xs), max(ys)), pr)
+        if k == TOOL_CLOUD:
+            xs = [x for (x, _) in a.get("points", [])]
+            ys = [y for (_, y) in a.get("points", [])]
+            if not xs: return None
+            return self.page_to_vp(pno, (min(xs), min(ys), max(xs), max(ys)), pr)
+        return None
+
+    def _annot_hit_test(self, pos):
+        """Find annotation under viewport point."""
+        # most recent first
+        for a in reversed(self.ctx.annotations):
+            pno = a["page"]
+            pr = self._page_rect_vp(pno)
+            if pr is None:
+                continue
+            r = self._annot_rect(a, pno, pr)
+            if r and r.adjusted(-3, -3, 3, 3).contains(pos):
+                return a
+        return None
 
     # ======================================================================
     # text selection
@@ -686,8 +943,17 @@ class PdfView(QAbstractScrollArea):
         self.toolChanged.emit(tool)
 
     def _apply_cursor(self):
-        cur = {"hand": Qt.CursorShape.OpenHandCursor, "zoombox": Qt.CursorShape.CrossCursor}.get(
-            self.tool, Qt.CursorShape.ArrowCursor)
+        cross_tools = {TOOL_ZOOMBOX, TOOL_NOTE, TOOL_TYPEWRITER, TOOL_PEN,
+                       TOOL_LINE, TOOL_ARROW, TOOL_RECT, TOOL_ELLIPSE,
+                       TOOL_CLOUD, TOOL_STAMP}
+        if self.tool == TOOL_HAND:
+            cur = Qt.CursorShape.OpenHandCursor
+        elif self.tool in TEXT_TOOLS:
+            cur = Qt.CursorShape.IBeamCursor
+        elif self.tool in cross_tools:
+            cur = Qt.CursorShape.CrossCursor
+        else:
+            cur = Qt.CursorShape.ArrowCursor
         self.viewport().setCursor(cur)
 
     def _link_at(self, hit):
@@ -728,12 +994,30 @@ class PdfView(QAbstractScrollArea):
             return
         if e.button() != Qt.MouseButton.LeftButton:
             return
+        # Markup tools
+        if self.tool in CLICK_TOOLS or self.tool in DRAG_TOOLS or \
+                self.tool in STROKE_TOOLS or self.tool in TEXT_TOOLS:
+            self._markup_press(pos, base)
+            return
         if self.tool == "zoombox":
             self._drag = dict(base, kind="zoombox")
             self._rubber = QRubberBand(QRubberBand.Shape.Rectangle, self.viewport())
             self._rubber.setGeometry(QRect(pos.toPoint(), QSize()))
             self._rubber.show()
             return
+        # select-tool: if an annotation is under the cursor, select it
+        if self.tool == TOOL_SELECT:
+            a = self._annot_hit_test(pos)
+            if a is not None:
+                self.selected_annot = a
+                self.annotationsChanged.emit()
+                self.viewport().update()
+                return
+            else:
+                if self.selected_annot is not None:
+                    self.selected_annot = None
+                    self.annotationsChanged.emit()
+                    self.viewport().update()
         hit = self.vp_to_page(pos)
         link = self._link_at(hit)
         widx = self._nearest_word(hit[0], hit[1], hit[2], limit=60) if hit else None
@@ -759,6 +1043,8 @@ class PdfView(QAbstractScrollArea):
             self.cursorInfo.emit((hit[0], hit[1] * 25.4 / 72, hit[2] * 25.4 / 72))
         else:
             self.cursorInfo.emit(None)
+        if self._markup_move(pos):
+            return
         d = self._drag
         if d is None:
             if self.presentation:
@@ -817,6 +1103,8 @@ class PdfView(QAbstractScrollArea):
         self._extend_selection(self._last_mouse)
 
     def mouseReleaseEvent(self, e):
+        if self._markup_release(e):
+            return
         d, self._drag = self._drag, None
         self._autoscroll.stop()
         if self.presentation or d is None:
@@ -848,15 +1136,27 @@ class PdfView(QAbstractScrollArea):
             self.selectionChanged.emit(self.has_selection())
 
     def mouseDoubleClickEvent(self, e):
-        if self.presentation or self.tool != "select":
+        if self.presentation:
             return super().mouseDoubleClickEvent(e)
-        hit = self.vp_to_page(e.position())
-        if hit:
-            idx = self._nearest_word(hit[0], hit[1], hit[2], limit=10)
-            if idx is not None:
-                self.sel_anchor = self.sel_end = (hit[0], idx)
-                self.selectionChanged.emit(True)
+        if self.tool == TOOL_CLOUD and self._cloud_points:
+            self.finish_cloud()
+            return
+        # On select tool: hit-test an annotation and edit its text
+        if self.tool == TOOL_SELECT:
+            a = self._annot_hit_test(e.position())
+            if a is not None:
+                self.selected_annot = a
+                if a["kind"] in (TOOL_NOTE, TOOL_TYPEWRITER):
+                    self._prompt_text(a)
                 self.viewport().update()
+                return
+            hit = self.vp_to_page(e.position())
+            if hit:
+                idx = self._nearest_word(hit[0], hit[1], hit[2], limit=10)
+                if idx is not None:
+                    self.sel_anchor = self.sel_end = (hit[0], idx)
+                    self.selectionChanged.emit(True)
+                    self.viewport().update()
 
     def leaveEvent(self, e):
         self.cursorInfo.emit(None)
@@ -915,8 +1215,18 @@ class PdfView(QAbstractScrollArea):
             vb.setValue(vb.value() + vb.pageStep() - 40)
         elif k == Qt.Key.Key_Escape:
             self.clear_selection()
-            if self.tool == "zoombox":
+            if self.tool == TOOL_CLOUD and self._cloud_points:
+                self.cancel_cloud()
+            elif self.tool == "zoombox":
                 self.set_tool("select")
+            self.selected_annot = None
+            self.viewport().update()
+        elif k == Qt.Key.Key_Delete or k == Qt.Key.Key_Backspace:
+            if self.selected_annot is not None:
+                self.delete_selected_annot()
+        elif k == Qt.Key.Key_Return or k == Qt.Key.Key_Enter:
+            if self.tool == TOOL_CLOUD:
+                self.finish_cloud()
         else:
             super().keyPressEvent(e)
 
@@ -930,6 +1240,223 @@ class PdfView(QAbstractScrollArea):
             else:
                 menu.addAction(a)
         menu.exec(e.globalPos())
+
+
+    # ====================================================================
+    # Markup tool handling
+    # ====================================================================
+    def _markup_press(self, pos, base):
+        hit = self.vp_to_page(pos, nearest=False)
+        if hit is None:
+            return
+        pno, x, y = hit
+        if self.tool in TEXT_TOOLS:
+            # drag to select text; applied on release
+            widx = self._nearest_word(pno, x, y, limit=60)
+            if widx is not None:
+                self.sel_anchor = (pno, widx)
+                self.sel_end = (pno, widx)
+                self._drag = dict(base, kind="text_markup")
+                self.viewport().update()
+            return
+        if self.tool == TOOL_NOTE:
+            self._add_annot(make(TOOL_NOTE, pno, point=(x, y),
+                                 color=annots.DEFAULT_NOTE_COLOR, text=""))
+            return
+        if self.tool == TOOL_STAMP:
+            w, h = 110, 30
+            self._add_annot(make(TOOL_STAMP, pno, rect=(x, y, x + w, y + h),
+                                 stamp=self.annot_stamp,
+                                 color_rgb=STAMP_COLORS.get(self.annot_stamp, (0.5,)*3)))
+            return
+        if self.tool == TOOL_PEN:
+            self._active_stroke = make(TOOL_PEN, pno,
+                                       strokes=[[(x, y)]],
+                                       color=self.annot_color,
+                                       width=self.annot_width)
+            self._drag = dict(base, kind="pen")
+            return
+        if self.tool == TOOL_CLOUD:
+            self._cloud_points.append((x, y, pno))
+            self.viewport().update()
+            return
+        # drag tools: line, arrow, rect, ellipse, typewriter
+        self._active_shape = {"kind": self.tool, "page": pno,
+                              "p1": (x, y), "p2": (x, y),
+                              "rect": (x, y, x, y),
+                              "color": self.annot_color, "width": self.annot_width}
+        self._drag = dict(base, kind="shape", start_page=(pno, x, y))
+
+    def _markup_move(self, pos):
+        d = self._drag
+        if d is None:
+            return False
+        if d.get("kind") == "text_markup":
+            self._extend_selection(pos)
+            return True
+        if d.get("kind") == "pen" and self._active_stroke is not None:
+            hit = self.vp_to_page(pos, nearest=True)
+            if hit:
+                pno, x, y = hit
+                if pno == self._active_stroke["page"]:
+                    self._active_stroke["strokes"][-1].append((x, y))
+                    self.viewport().update()
+            return True
+        if d.get("kind") == "shape" and self._active_shape is not None:
+            hit = self.vp_to_page(pos, nearest=True)
+            if hit:
+                pno0, x0, y0 = d["start_page"]
+                _, x1, y1 = hit
+                self._active_shape["p2"] = (x1, y1)
+                self._active_shape["rect"] = (min(x0, x1), min(y0, y1),
+                                              max(x0, x1), max(y0, y1))
+                self.viewport().update()
+            return True
+        return False
+
+    def _markup_release(self, e):
+        d = self._drag
+        if d is None:
+            return False
+        k = d.get("kind")
+        if k == "text_markup":
+            self._drag = None
+            self._autoscroll.stop()
+            # apply the text annotation on current selection
+            quads = self._selection_quads()
+            text_val = self.selected_text().strip()
+            if quads:
+                a = make(self.tool, min(q[4] for q in quads), quads=[q[:4] for q in quads],
+                         color=annots.DEFAULT_HIGHLIGHT_COLOR if self.tool == TOOL_HIGHLIGHT
+                         else self.annot_color, text=text_val[:200])
+                self._add_annot(a)
+            self.clear_selection()
+            return True
+        if k == "pen":
+            self._drag = None
+            if self._active_stroke and len(self._active_stroke["strokes"][-1]) > 1:
+                self._add_annot(self._active_stroke)
+            self._active_stroke = None
+            self.viewport().update()
+            return True
+        if k == "shape":
+            self._drag = None
+            a = self._active_shape
+            self._active_shape = None
+            if a is None:
+                return True
+            x0, y0, x1, y1 = a["rect"]
+            if abs(x1 - x0) < 2 and abs(y1 - y0) < 2:
+                # near-zero drag; cancel
+                self.viewport().update()
+                return True
+            kind = a["kind"]
+            if kind == TOOL_TYPEWRITER:
+                item = make(TOOL_TYPEWRITER, a["page"], rect=a["rect"],
+                            color=self.annot_color, text="", fontsize=11)
+                self._add_annot(item)
+                # ask the user for text now
+                self._prompt_text(item)
+            elif kind in (TOOL_LINE, TOOL_ARROW):
+                item = make(kind, a["page"], p1=a["p1"], p2=a["p2"],
+                            color=self.annot_color, width=self.annot_width)
+                self._add_annot(item)
+            else:  # rect, ellipse
+                item = make(kind, a["page"], rect=a["rect"],
+                            color=self.annot_color, width=self.annot_width)
+                self._add_annot(item)
+            return True
+        return False
+
+    def _selection_quads(self):
+        rng = self._sel_range()
+        if rng is None:
+            return []
+        out = []
+        for pno in range(rng[0][0], rng[1][0] + 1):
+            words = self._sel_slice(pno) or []
+            if not words:
+                continue
+            cur = None; line = None
+            for w in words:
+                ln = (w[5], w[6])
+                if cur is not None and ln == line and abs(w[1] - cur[1]) < 2:
+                    cur = [min(cur[0], w[0]), min(cur[1], w[1]), max(cur[2], w[2]), max(cur[3], w[3]), pno]
+                else:
+                    if cur: out.append(tuple(cur))
+                    cur, line = [w[0], w[1], w[2], w[3], pno], ln
+            if cur: out.append(tuple(cur))
+        return out
+
+    def finish_cloud(self):
+        """Called by Enter / double-click / toolbar to close the cloud polygon."""
+        if not self._cloud_points or len(self._cloud_points) < 3:
+            self._cloud_points = []
+            self.viewport().update()
+            return
+        pno = self._cloud_points[0][2]
+        pts = [(x, y) for (x, y, pg) in self._cloud_points if pg == pno]
+        self._cloud_points = []
+        if len(pts) >= 3:
+            self._add_annot(make(TOOL_CLOUD, pno, points=pts,
+                                 color=self.annot_color, width=self.annot_width))
+        self.viewport().update()
+
+    def cancel_cloud(self):
+        self._cloud_points = []
+        self.viewport().update()
+
+    def _add_annot(self, item):
+        cmd = AddAnnotation(self.ctx.annotations, item)
+        self.ctx.undo.push(cmd)
+        self.ctx.dirty = True
+        self.annotationsChanged.emit()
+        self.viewport().update()
+
+    def _prompt_text(self, item):
+        # inline dialog for free-text and sticky note
+        from PySide6.QtWidgets import QInputDialog
+        text, ok = QInputDialog.getMultiLineText(self, "Text", "Enter text:",
+                                                 item.get("text", ""))
+        if ok:
+            item["text"] = text
+            self.ctx.dirty = True
+            self.annotationsChanged.emit()
+            self.viewport().update()
+
+    def prompt_text_for_selected(self):
+        if self.selected_annot is not None:
+            self._prompt_text(self.selected_annot)
+
+    def undo_annot(self):
+        if self.ctx.undo.can_undo():
+            self.ctx.undo.do_undo()
+            self.ctx.dirty = True
+            self.annotationsChanged.emit()
+            self.viewport().update()
+
+    def redo_annot(self):
+        if self.ctx.undo.can_redo():
+            self.ctx.undo.do_redo()
+            self.ctx.dirty = True
+            self.annotationsChanged.emit()
+            self.viewport().update()
+
+    def delete_selected_annot(self):
+        if self.selected_annot is None:
+            return
+        cmd = DeleteAnnotation(self.ctx.annotations, self.selected_annot)
+        self.ctx.undo.push(cmd)
+        self.ctx.dirty = True
+        self.selected_annot = None
+        self.annotationsChanged.emit()
+        self.viewport().update()
+
+    def select_annot(self, item):
+        self.selected_annot = item
+        if item is not None and item.get("page") != self.cur_page:
+            self.go_to_page(item["page"], record=False)
+        self.viewport().update()
 
     # ======================================================================
     def scrollContentsBy(self, dx, dy):

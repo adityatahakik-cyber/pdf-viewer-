@@ -6,6 +6,7 @@ from PySide6.QtWidgets import (QListWidget, QListWidgetItem, QListView, QTreeWid
                                QCheckBox, QProgressBar, QTabWidget, QSplitter, QFrame, QAbstractItemView)
 
 from .pool import PRIO_SEARCH, PRIO_BACKGROUND
+from . import annotations as annots
 from .pdfview import PdfView
 from . import icons
 
@@ -154,6 +155,49 @@ class OutlineTree(QTreeWidget):
         self.view.go_to_page(pno, frac)
 
 
+class CommentsPanel(QFrame):
+    def __init__(self, ctx, view):
+        super().__init__()
+        self.ctx, self.view = ctx, view
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(4, 6, 4, 6)
+        lay.setSpacing(0)
+        head = QLabel("Comments (0)")
+        head.setStyleSheet("color:#215DC6; font-weight:bold; padding:4px;")
+        self.head = head
+        lay.addWidget(head)
+        self.list = QListWidget()
+        self.list.setObjectName("CommentsList")
+        self.list.itemClicked.connect(self._pick)
+        self.list.itemDoubleClicked.connect(self._edit)
+        lay.addWidget(self.list, 1)
+        view.annotationsChanged.connect(self.refresh)
+        self.refresh()
+
+    def refresh(self):
+        self.list.clear()
+        anns = self.ctx.annotations
+        self.head.setText("Comments (%d)" % len(anns))
+        for a in anns:
+            it = QListWidgetItem("p. %d  %s" % (a["page"] + 1, annots.label(a)))
+            it.setData(Qt.ItemDataRole.UserRole, a)
+            self.list.addItem(it)
+
+    def _pick(self, item):
+        a = item.data(Qt.ItemDataRole.UserRole)
+        if a is None: return
+        self.view.select_annot(a)
+
+    def _edit(self, item):
+        a = item.data(Qt.ItemDataRole.UserRole)
+        if a is None: return
+        self.view.select_annot(a)
+        if a["kind"] in (annots.TOOL_NOTE, annots.TOOL_TYPEWRITER,
+                         annots.TOOL_HIGHLIGHT, annots.TOOL_UNDERLINE,
+                         annots.TOOL_STRIKEOUT):
+            self.view.prompt_text_for_selected()
+
+
 class Sidebar(QFrame):
     def __init__(self, ctx, pool, view):
         super().__init__()
@@ -163,6 +207,7 @@ class Sidebar(QFrame):
         self.tabs = QTabWidget()
         self.thumbs = ThumbList(ctx, pool, view)
         self.outline = OutlineTree(ctx, view)
+        self.comments = CommentsPanel(ctx, view)
         self.tabs.addTab(self.thumbs, "Pages")
         if self.outline.empty:
             box = QWidget()
@@ -175,6 +220,8 @@ class Sidebar(QFrame):
             self.tabs.addTab(box, "Bookmarks")
         else:
             self.tabs.addTab(self.outline, "Bookmarks")
+        self.tabs.addTab(self.comments, "Comments")
+        if not self.outline.empty:
             self.tabs.setCurrentIndex(1)
         lay.addWidget(self.tabs)
 
