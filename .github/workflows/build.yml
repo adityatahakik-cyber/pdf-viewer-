@@ -1,13 +1,13 @@
-# This file tells GitHub to build PDF_Viewer automatically.
-# It builds a Windows .exe and a Mac .app whenever the code changes,
-# or when you click "Run workflow" by hand on the Actions page.
+# PDF_Viewer build — Phase 2 (markup) with slim-down options.
+# Trims unused Qt modules, uses one-file packaging, and tries UPX compression.
+# Target: ~80 MB per download, down from ~266 MB.
 
 name: Build PDF_Viewer
 
 on:
   push:
     branches: [ main, master ]
-  workflow_dispatch:   # lets you build on demand from the Actions tab
+  workflow_dispatch:
 
 jobs:
   # ---------------------------------------------------------------- Windows
@@ -31,19 +31,62 @@ jobs:
           python -m pip install --upgrade pip
           python -m pip install PySide6-Essentials PyMuPDF pyinstaller
 
-      - name: Build the .exe
+      - name: Install UPX
         run: |
-          pyinstaller --noconfirm --clean --windowed `
+          Invoke-WebRequest -Uri "https://github.com/upx/upx/releases/download/v4.2.4/upx-4.2.4-win64.zip" -OutFile upx.zip
+          Expand-Archive upx.zip -DestinationPath upx_dir
+          echo "UPX_DIR=$((Resolve-Path upx_dir/upx-4.2.4-win64).Path)" >> $env:GITHUB_ENV
+
+      - name: Build the .exe (one file, trimmed, compressed)
+        run: |
+          pyinstaller --noconfirm --clean --windowed --onefile `
             --name PDF_Viewer `
             --icon resources/app.ico `
+            --upx-dir "$env:UPX_DIR" `
             --exclude-module tkinter --exclude-module unittest `
             --exclude-module pydoc --exclude-module test `
+            --exclude-module PySide6.QtWebEngineCore `
+            --exclude-module PySide6.QtWebEngineWidgets `
+            --exclude-module PySide6.QtWebEngineQuick `
+            --exclude-module PySide6.QtMultimedia `
+            --exclude-module PySide6.QtMultimediaWidgets `
+            --exclude-module PySide6.Qt3DCore `
+            --exclude-module PySide6.Qt3DRender `
+            --exclude-module PySide6.Qt3DInput `
+            --exclude-module PySide6.Qt3DLogic `
+            --exclude-module PySide6.Qt3DAnimation `
+            --exclude-module PySide6.Qt3DExtras `
+            --exclude-module PySide6.QtSql `
+            --exclude-module PySide6.QtBluetooth `
+            --exclude-module PySide6.QtNfc `
+            --exclude-module PySide6.QtQuick `
+            --exclude-module PySide6.QtQuick3D `
+            --exclude-module PySide6.QtQml `
+            --exclude-module PySide6.QtQuickWidgets `
+            --exclude-module PySide6.QtCharts `
+            --exclude-module PySide6.QtDataVisualization `
+            --exclude-module PySide6.QtRemoteObjects `
+            --exclude-module PySide6.QtSensors `
+            --exclude-module PySide6.QtSerialPort `
+            --exclude-module PySide6.QtWebSockets `
+            --exclude-module PySide6.QtWebChannel `
+            --exclude-module PySide6.QtLocation `
+            --exclude-module PySide6.QtPositioning `
+            --exclude-module PySide6.QtTest `
+            --exclude-module PySide6.QtDesigner `
+            --exclude-module PySide6.QtHelp `
+            --exclude-module PySide6.QtOpenGL `
+            --exclude-module PySide6.QtOpenGLWidgets `
+            --exclude-module PySide6.QtScxml `
+            --exclude-module PySide6.QtStateMachine `
+            --exclude-module PySide6.QtTextToSpeech `
+            --exclude-module PySide6.QtHttpServer `
             main.py
 
       - name: Package into a zip
         run: |
           cd dist
-          Compress-Archive -Path PDF_Viewer -DestinationPath PDF_Viewer_Windows.zip
+          Compress-Archive -Path PDF_Viewer.exe -DestinationPath PDF_Viewer_Windows.zip
 
       - name: Upload the Windows build
         uses: actions/upload-artifact@v4
@@ -73,13 +116,43 @@ jobs:
           python -m pip install --upgrade pip
           python -m pip install PySide6-Essentials PyMuPDF pyinstaller
 
-      - name: Build the .app
+      - name: Build the .app (windowed, trimmed)
         run: |
           pyinstaller --noconfirm --clean --windowed \
             --name PDF_Viewer \
-            --osx-bundle-identifier in.cripl.pdfviewer \
+            --osx-bundle-identifier in.pdfviewer.app \
             --exclude-module tkinter --exclude-module unittest \
             --exclude-module pydoc --exclude-module test \
+            --exclude-module PySide6.QtWebEngineCore \
+            --exclude-module PySide6.QtWebEngineWidgets \
+            --exclude-module PySide6.QtMultimedia \
+            --exclude-module PySide6.QtMultimediaWidgets \
+            --exclude-module PySide6.Qt3DCore \
+            --exclude-module PySide6.Qt3DRender \
+            --exclude-module PySide6.Qt3DInput \
+            --exclude-module PySide6.Qt3DLogic \
+            --exclude-module PySide6.Qt3DAnimation \
+            --exclude-module PySide6.Qt3DExtras \
+            --exclude-module PySide6.QtSql \
+            --exclude-module PySide6.QtBluetooth \
+            --exclude-module PySide6.QtQuick \
+            --exclude-module PySide6.QtQuick3D \
+            --exclude-module PySide6.QtQml \
+            --exclude-module PySide6.QtCharts \
+            --exclude-module PySide6.QtDataVisualization \
+            --exclude-module PySide6.QtSensors \
+            --exclude-module PySide6.QtWebSockets \
+            --exclude-module PySide6.QtWebChannel \
+            --exclude-module PySide6.QtLocation \
+            --exclude-module PySide6.QtPositioning \
+            --exclude-module PySide6.QtTest \
+            --exclude-module PySide6.QtDesigner \
+            --exclude-module PySide6.QtHelp \
+            --exclude-module PySide6.QtOpenGL \
+            --exclude-module PySide6.QtOpenGLWidgets \
+            --exclude-module PySide6.QtScxml \
+            --exclude-module PySide6.QtStateMachine \
+            --exclude-module PySide6.QtTextToSpeech \
             main.py
 
       - name: Package into a zip
