@@ -255,8 +255,23 @@ Windows
   no installation and works from a USB stick.
 
 macOS
+  The download arrives as a zip inside a zip, because GitHub wraps every
+  download in one of its own. Unzip it twice: the first gives you
+  PDF_Viewer_Mac.zip, the second gives you PDF_Viewer.app.
+
   Drag PDF_Viewer.app to Applications. The first time, right-click it and
-  choose Open, because it is not signed by Apple.
+  choose Open, then confirm. Do not double-click it the first time: because
+  the app is not signed by Apple, double-clicking gives a dead end instead of
+  an Open button.
+
+  If macOS says the app "is damaged and can't be opened", that is Gatekeeper
+  reacting to the download rather than anything actually being wrong. Open
+  Terminal and run:
+
+      xattr -cr /Applications/PDF_Viewer.app
+
+  then open it normally. Signing the app so none of this is needed requires a
+  paid Apple Developer account.
 
 Settings are stored per user:
   Windows   %APPDATA%\PDF_Viewer
