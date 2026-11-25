@@ -291,15 +291,20 @@ macOS
   the app is not signed by Apple, double-clicking gives a dead end instead of
   an Open button.
 
-  If macOS says the app "is damaged and can't be opened", or that Apple
-  "could not verify" it, that is Gatekeeper reacting to the download rather
-  than anything being wrong. Either open System Settings > Privacy & Security
-  and press "Open Anyway", or run this in Terminal:
+  If macOS says the app "is damaged and can't be opened", it is not damaged.
+  That message appears when a downloaded app has no signature macOS trusts.
+  Open Terminal (Cmd+Space, type terminal) and run both of these:
 
+      sudo codesign --force --deep --sign - /Applications/PDF_Viewer.app
       xattr -cr /Applications/PDF_Viewer.app
 
-  then open it normally. Signing the app so none of this is needed requires a
-  paid Apple Developer account.
+  The first asks for your Mac password; nothing appears as you type it. Then
+  open the app normally. Builds from October 2026 onwards are already signed
+  this way, so only the second line should be needed, and often neither.
+
+  If it instead says Apple "could not verify" the app, open System Settings >
+  Privacy & Security, scroll down, and press "Open Anyway". Removing that
+  prompt for good needs a paid Apple Developer account.
 
   To make PDF_Viewer the default for PDFs: right-click any PDF in Finder,
   choose Get Info, set "Open with" to PDF_Viewer, then press "Change All".
