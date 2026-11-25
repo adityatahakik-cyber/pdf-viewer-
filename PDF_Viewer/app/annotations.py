@@ -5,11 +5,15 @@ paints them on top of the rendered tiles so zoom and tile caching stay fast.
 When the user saves, we write them into the PDF using PyMuPDF's native
 annotation types, so Adobe and every other reader sees them.
 """
+import base64
+import json
 import time
 import uuid
 from datetime import datetime
 
-from .worker import fitz
+from .worker import fitz, is_own_annot
+
+DATA_KEY = "PDFViewerData"     # private key holding the exact markup record
 
 # ---- tool kinds -------------------------------------------------------------
 TOOL_SELECT = "select"
@@ -27,9 +31,11 @@ TOOL_RECT = "rectangle"
 TOOL_ELLIPSE = "ellipse"
 TOOL_CLOUD = "cloud"
 TOOL_STAMP = "stamp"
+TOOL_SIGNATURE = "signature"
+TOOL_DATE = "datestamp"
 
 TEXT_TOOLS = {TOOL_HIGHLIGHT, TOOL_UNDERLINE, TOOL_STRIKEOUT}
-CLICK_TOOLS = {TOOL_NOTE, TOOL_STAMP}
+CLICK_TOOLS = {TOOL_NOTE, TOOL_STAMP, TOOL_SIGNATURE, TOOL_DATE}
 DRAG_TOOLS = {TOOL_TYPEWRITER, TOOL_LINE, TOOL_ARROW, TOOL_RECT, TOOL_ELLIPSE,
               TOOL_CLOUD}
 STROKE_TOOLS = {TOOL_PEN}
@@ -80,11 +86,12 @@ def label(a):
     """A short one-line label for the comments list."""
     k = a["kind"]
     names = {TOOL_HIGHLIGHT: "Highlight", TOOL_UNDERLINE: "Underline",
-             TOOL_STRIKEOUT: "Strikethrough", TOOL_NOTE: "Sticky note",
+             TOOL_STRIKEOUT: "Strikethrough", TOOL_NOTE: "Comment",
              TOOL_TYPEWRITER: "Text", TOOL_PEN: "Pen",
              TOOL_LINE: "Line", TOOL_ARROW: "Arrow",
              TOOL_RECT: "Rectangle", TOOL_ELLIPSE: "Ellipse",
-             TOOL_CLOUD: "Cloud", TOOL_STAMP: "Stamp"}
+             TOOL_CLOUD: "Cloud", TOOL_STAMP: "Stamp",
+             TOOL_SIGNATURE: "Signature"}
     base = names.get(k, k.title())
     extra = a.get("text", "").strip()
     if k == TOOL_STAMP:
@@ -118,10 +125,10 @@ def export_to_pdf(doc, annotations):
     MARKER = "PDF_Viewer"
     for pno in range(doc.page_count):
         page = doc.load_page(pno)
+        if page.first_annot is None:
+            continue
         for annot in list(page.annots() or []):
-            info = annot.info or {}
-            if info.get("content", "").startswith("%s:" % MARKER) or \
-               info.get("subject") == MARKER:
+            if is_own_annot(annot):
                 page.delete_annot(annot)
     # Now write
     by_page = {}
@@ -138,8 +145,36 @@ def export_to_pdf(doc, annotations):
                 print("skip annot:", a.get("kind"), e)
 
 
+def bake_signatures(doc, items):
+    """Draw signature images into the page content.
+
+    A signature is placed as part of the page itself rather than as an
+    annotation, so whoever receives the file cannot drag it somewhere else or
+    delete it with one click.
+    """
+    done = 0
+    for a in items:
+        pno = a.get("page", -1)
+        if not (0 <= pno < doc.page_count):
+            continue
+        try:
+            page = doc.load_page(pno)
+            # Stored coordinates are in the page as displayed; convert back to
+            # the page's own unrotated space for rotated pages.
+            rect = fitz.Rect(*a["rect"]) * page.derotation_matrix
+            rect.normalize()
+            page.insert_image(rect, filename=a["image"], keep_proportion=True,
+                              rotate=(360 - page.rotation) % 360, overlay=True)
+            done += 1
+        except Exception as e:
+            print("signature skipped:", e)
+    return done
+
+
 def _write_one(page, a, marker):
     kind = a["kind"]
+    if kind == TOOL_SIGNATURE:
+        return  # baked into the page by bake_signatures()
     col = tuple(a.get("color_rgb") or COLORS.get(a.get("color", "red"), (1, 0, 0)))
     width = float(a.get("width", DEFAULT_LINE_WIDTH))
     opacity = float(a.get("opacity", 1.0))
@@ -148,13 +183,25 @@ def _write_one(page, a, marker):
     tagline = "%s:%s" % (marker, kind)
 
     def finish(ann, extra=None):
+        # The comment text goes in the standard place so other PDF readers
+        # show it; our marker goes in the subject. The text of a text box or
+        # comment is already in place and is left alone (extra is None).
         info = ann.info
         info["title"] = author
-        info["content"] = (extra + " | " if extra else "") + tagline
-        info["subject"] = marker
+        if extra is not None:
+            info["content"] = extra
+        info["subject"] = tagline
         ann.set_info(info)
         ann.set_opacity(opacity)
         ann.update()
+        # Keep the exact record too, so reopening the file gives back
+        # precisely what was drawn, whatever kind of markup it is.
+        try:
+            record = {k: v for k, v in a.items() if not k.startswith("_")}
+            blob = base64.b64encode(json.dumps(record).encode("utf-8")).decode("ascii")
+            page.parent.xref_set_key(ann.xref, DATA_KEY, "(%s)" % blob)
+        except Exception as e:
+            print("markup record not stored:", e)
 
     if kind in (TOOL_HIGHLIGHT, TOOL_UNDERLINE, TOOL_STRIKEOUT):
         quads = [_rect(q) for q in a.get("quads", [])]
@@ -176,7 +223,13 @@ def _write_one(page, a, marker):
                                       text_color=col, border_color=None, fill_color=None)
         finish(ann)
     elif kind == TOOL_PEN:
-        strokes = [[_point(p) for p in s] for s in a["strokes"]]
+        # Plain number pairs: newer PyMuPDF rejects Point objects here, which
+        # made pen strokes silently fail to save.
+        strokes = [[(float(pt[0]), float(pt[1])) for pt in st]
+                   for st in a["strokes"] if len(st) >= 1]
+        strokes = [st if len(st) > 1 else st + st for st in strokes]
+        if not strokes:
+            return
         ann = page.add_ink_annot(strokes)
         ann.set_colors(stroke=col)
         ann.set_border(width=width)
@@ -225,6 +278,98 @@ def _write_one(page, a, marker):
             col2 = STAMP_COLORS.get(name, (0.5, 0.5, 0.5))
             ann = page.add_freetext_annot(rect, name, fontsize=18, text_color=col2)
             finish(ann, name)
+
+
+def import_from_pdf(doc):
+    """Read back the markup this app saved into the PDF.
+
+    Without this, markup from an earlier session could not be selected or
+    edited, and the next save would have dropped it from the file.
+    """
+    out = []
+    for pno in range(doc.page_count):
+        try:
+            page = doc.load_page(pno)
+            if page.first_annot is None:
+                continue
+            found = [a for a in (page.annots() or []) if is_own_annot(a)]
+        except Exception:
+            continue
+        for annot in found:
+            item = None
+            try:
+                kind, val = doc.xref_get_key(annot.xref, DATA_KEY)
+                if kind == "string" and val:
+                    item = json.loads(base64.b64decode(val).decode("utf-8"))
+            except Exception:
+                item = None
+            if item is None:
+                item = _from_legacy(annot)
+            if item and item.get("kind"):
+                item["page"] = pno
+                item.setdefault("id", new_id())
+                out.append(item)
+    return out
+
+
+def _from_legacy(annot):
+    """Rebuild a record from markup saved by an earlier build of this app."""
+    try:
+        info = annot.info or {}
+        content = info.get("content") or ""
+        subject = info.get("subject") or ""
+        tag = subject if ":" in subject else content
+        if "PDF_Viewer:" not in tag:
+            return None
+        kind = tag.rsplit("PDF_Viewer:", 1)[1].strip()
+        text = content.split(" | PDF_Viewer:")[0] if " | PDF_Viewer:" in content else ""
+        if content and "PDF_Viewer:" not in content:
+            text = content
+        r = annot.rect
+        rect = (r.x0, r.y0, r.x1, r.y1)
+        stroke = (annot.colors or {}).get("stroke") or COLORS["red"]
+        width = float((annot.border or {}).get("width") or DEFAULT_LINE_WIDTH)
+        if width <= 0:
+            width = DEFAULT_LINE_WIDTH
+        verts = annot.vertices or []
+        item = make(kind, 0, text=text, color_rgb=tuple(stroke)[:3], width=width,
+                    opacity=float(annot.opacity if annot.opacity and annot.opacity > 0 else 1.0))
+        if kind in (TOOL_HIGHLIGHT, TOOL_UNDERLINE, TOOL_STRIKEOUT):
+            quads = []
+            for i in range(0, len(verts) - 3, 4):
+                xs = [v[0] for v in verts[i:i + 4]]
+                ys = [v[1] for v in verts[i:i + 4]]
+                quads.append((min(xs), min(ys), max(xs), max(ys)))
+            item["quads"] = quads or [rect]
+            if kind == TOOL_HIGHLIGHT:
+                item["opacity"] = HIGHLIGHT_OPACITY
+        elif kind == TOOL_NOTE:
+            item["point"] = (r.x0, r.y0)
+        elif kind == TOOL_TYPEWRITER:
+            item["rect"] = rect
+        elif kind == TOOL_PEN:
+            strokes = [[(pt[0], pt[1]) for pt in st] for st in verts if st]
+            if not strokes:
+                return None
+            item["strokes"] = strokes
+        elif kind in (TOOL_LINE, TOOL_ARROW):
+            if len(verts) < 2:
+                return None
+            item["p1"], item["p2"] = tuple(verts[0]), tuple(verts[1])
+        elif kind in (TOOL_RECT, TOOL_ELLIPSE):
+            item["rect"] = rect
+        elif kind == TOOL_CLOUD:
+            item["points"] = [tuple(v) for v in verts]
+        elif kind == TOOL_STAMP:
+            item["rect"] = rect
+            item["stamp"] = text if text in STAMPS else "DRAFT"
+            item["text"] = ""
+        else:
+            return None
+        return item
+    except Exception as e:
+        print("could not read saved markup:", e)
+        return None
 
 
 # ============================================================================

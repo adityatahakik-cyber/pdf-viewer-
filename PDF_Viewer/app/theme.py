@@ -142,8 +142,13 @@ QPushButton:disabled { color: %(dark)s; border-color: #C9C7BA; background: #F5F4
 QCheckBox::indicator, QRadioButton::indicator { width: 13px; height: 13px; border: 1px solid #1C5180;
     background: qlineargradient(x1:0,y1:0,x2:1,y2:1, stop:0 #DCDCD7, stop:1 #FFFFFF); }
 QRadioButton::indicator { border-radius: 7px; }
-QCheckBox::indicator:hover { border-color: #F8B636; }
+QCheckBox::indicator:hover, QRadioButton::indicator:hover { border-color: #F8B636; }
 QCheckBox::indicator:checked { image: url(%(img)s/check.png); }
+QRadioButton::indicator:checked { background: qradialgradient(cx:0.5, cy:0.5,
+    radius:0.5, stop:0 #16417A, stop:0.44 #16417A, stop:0.48 #FFFFFF,
+    stop:1 #DCDCD7); }
+QCheckBox::indicator:disabled, QRadioButton::indicator:disabled {
+    border-color: #AFAFA2; background: #F0EFE6; }
 
 QGroupBox { border: 1px solid #D0D0BF; border-radius: 4px; margin-top: 8px; padding-top: 6px; }
 QGroupBox::title { subcontrol-origin: margin; left: 8px; padding: 0 3px; color: #0046D5; }
@@ -241,6 +246,14 @@ QPushButton#TaskLink:hover { color: #428EFF; text-decoration: underline; }
 
 def apply(app):
     app.setStyle("Fusion")
+    # This app is styled for the Windows XP Luna look, so it must not follow
+    # the system dark theme. Qt 6.8+ exposes a colour scheme hint; older
+    # versions simply ignore it and rely on the explicit palette below.
+    try:
+        from PySide6.QtCore import Qt as _Qt
+        app.styleHints().setColorScheme(_Qt.ColorScheme.Light)
+    except Exception:
+        pass
     pal = QPalette()
     face = QColor(FACE)
     for role, col in (

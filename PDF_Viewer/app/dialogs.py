@@ -112,11 +112,31 @@ class ExtractDialog(QDialog):
         lay.addWidget(self.each_page)
         self.delete_after = QCheckBox("Delete extracted pages from this document")
         lay.addWidget(self.delete_after)
+        self.namebox = QGroupBox("File names")
+        nl = QGridLayout(self.namebox)
+        nl.addWidget(QLabel("Name:"), 0, 0)
+        self.name_edit = QLineEdit(os.path.splitext(ctx.name)[0])
+        nl.addWidget(self.name_edit, 0, 1)
+        self.name_hint = QLabel("Saved as  name_p001.pdf,  name_p002.pdf  ...")
+        self.name_hint.setStyleSheet("color:#555;")
+        nl.addWidget(self.name_hint, 1, 1)
+        lay.addWidget(self.namebox)
+        self.namebox.setVisible(False)
+        self.each_page.toggled.connect(self.namebox.setVisible)
+        self.name_edit.textChanged.connect(lambda _: self._update_hint())
+        self._update_hint()
         buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok
                                    | QDialogButtonBox.StandardButton.Cancel)
         buttons.accepted.connect(self.accept)
         buttons.rejected.connect(self.reject)
         lay.addWidget(buttons)
+
+    def _update_hint(self):
+        self.name_hint.setText("Saved as  %s_p001.pdf,  %s_p002.pdf  ..."
+                               % (self.file_stem(), self.file_stem()))
+
+    def file_stem(self):
+        return safe_stem((self.name_edit.text() or "").strip()) or "page"
 
 
 # ---------------------------------------------------------------------------
@@ -192,7 +212,7 @@ class CombineDialog(QDialog):
 # Split PDF dialog
 # ---------------------------------------------------------------------------
 class SplitDialog(QDialog):
-    def __init__(self, page_count, parent=None):
+    def __init__(self, page_count, default_stem="", parent=None):
         super().__init__(parent)
         self.setWindowTitle("Split PDF")
         self.setMinimumWidth(380)
@@ -222,6 +242,19 @@ class SplitDialog(QDialog):
         bl.addLayout(rng_row)
         bl.addWidget(self.single)
         lay.addWidget(box)
+        namebox = QGroupBox("File names")
+        nl = QGridLayout(namebox)
+        nl.addWidget(QLabel("Name:"), 0, 0)
+        self.name_edit = QLineEdit(default_stem or "split")
+        nl.addWidget(self.name_edit, 0, 1)
+        self.name_hint = QLabel()
+        self.name_hint.setStyleSheet("color:#555;")
+        nl.addWidget(self.name_hint, 1, 1)
+        lay.addWidget(namebox)
+        self.name_edit.textChanged.connect(self._update_hint)
+        for b in (self.by_chunk, self.by_pages, self.single):
+            b.toggled.connect(lambda _=False: self._update_hint())
+        self._update_hint()
         buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok
                                    | QDialogButtonBox.StandardButton.Cancel)
         buttons.accepted.connect(self._maybe_accept)
@@ -236,6 +269,25 @@ class SplitDialog(QDialog):
                                     "Please enter page ranges like  1-5, 6-10")
                 return
         self.accept()
+
+    def _update_hint(self):
+        stem = self.file_stem()
+        if self.by_pages.isChecked():
+            self.name_hint.setText("Saved as  %s_part01.pdf,  %s_part02.pdf  ..."
+                                   % (stem, stem))
+        else:
+            self.name_hint.setText("Saved as  %s_001-010.pdf,  %s_011-020.pdf  ..."
+                                   % (stem, stem))
+
+    def file_stem(self):
+        return safe_stem((self.name_edit.text() or "").strip()) or "split"
+
+    def naming_pattern(self):
+        """Pattern for page_ops.split_pdf / split_by_ranges."""
+        stem = self.file_stem()
+        if self.by_pages.isChecked():
+            return stem + "_part{i:02d}.pdf"
+        return stem + "_{a:03d}-{b:03d}.pdf"
 
     def mode(self):
         if self.by_chunk.isChecked():
@@ -288,11 +340,32 @@ class ExportImagesDialog(QDialog):
         self.dpi.setCurrentIndex(2)
         gl.addWidget(self.dpi, 1, 1)
         lay.addWidget(opts)
+        namebox = QGroupBox("File names")
+        nl = QGridLayout(namebox)
+        nl.addWidget(QLabel("Name:"), 0, 0)
+        self.name_edit = QLineEdit(os.path.splitext(ctx.name)[0])
+        nl.addWidget(self.name_edit, 0, 1)
+        self.name_hint = QLabel()
+        self.name_hint.setStyleSheet("color:#555;")
+        nl.addWidget(self.name_hint, 1, 1)
+        lay.addWidget(namebox)
+        self.name_edit.textChanged.connect(self._update_hint)
+        self.fmt.currentIndexChanged.connect(lambda _: self._update_hint())
+        self._update_hint()
         buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok
                                    | QDialogButtonBox.StandardButton.Cancel)
         buttons.accepted.connect(self.accept)
         buttons.rejected.connect(self.reject)
         lay.addWidget(buttons)
+
+    def _update_hint(self):
+        self.name_hint.setText("Saved as  %s_p001.%s,  %s_p002.%s  and so on"
+                               % (self.file_stem(), self.selected_format(),
+                                  self.file_stem(), self.selected_format()))
+
+    def file_stem(self):
+        t = (self.name_edit.text() or "").strip()
+        return safe_stem(t) or "page"
 
     def selected_format(self):
         return self.fmt.currentText().lower()
@@ -400,18 +473,54 @@ class ImagesToPdfDialog(QDialog):
 # small helpers
 # ---------------------------------------------------------------------------
 def _current_page(parent):
-    """Try to find the current page from the MainWindow in parent chain."""
+    """Find the page the user is actually looking at.
+
+    The MainWindow is nested inside the custom XP frame, so walking up the
+    parent chain from a dialog does not reach it. Search the widget tree
+    instead, then fall back to scanning every top-level window.
+    """
+    # 1. search downward from the dialog's top-level window
     try:
-        w = parent
-        while w is not None:
-            if hasattr(w, "active_view"):
-                v = w.active_view()
+        root = parent.window() if parent is not None else None
+        if root is not None:
+            if hasattr(root, "active_view"):
+                v = root.active_view()
                 if v is not None:
                     return v.cur_page
-            w = w.parent()
+            for w in root.findChildren(QWidget):
+                if hasattr(w, "active_view"):
+                    v = w.active_view()
+                    if v is not None:
+                        return v.cur_page
+    except Exception:
+        pass
+    # 2. fall back to every top-level widget in the application
+    try:
+        app = QApplication.instance()
+        if app is not None:
+            for top in app.topLevelWidgets():
+                if hasattr(top, "active_view"):
+                    v = top.active_view()
+                    if v is not None:
+                        return v.cur_page
+                for w in top.findChildren(QWidget):
+                    if hasattr(w, "active_view"):
+                        v = w.active_view()
+                        if v is not None:
+                            return v.cur_page
     except Exception:
         pass
     return 0
+
+
+BAD_NAME_CHARS = '<>:"/\\|?*'
+
+
+def safe_stem(text):
+    """Strip characters Windows and macOS refuse in file names."""
+    out = "".join(("_" if c in BAD_NAME_CHARS or ord(c) < 32 else c)
+                  for c in (text or ""))
+    return out.strip().strip(".")
 
 
 def prompt_overwrite(parent, path):
@@ -428,3 +537,171 @@ def pretty_bytes(n):
         if n >= k:
             return "%.2f %s" % (n / k, unit)
     return "%d B" % n
+
+
+# ---------------------------------------------------------------------------
+# Compare Revisions dialog (Phase 4)
+# ---------------------------------------------------------------------------
+class CompareDialog(QDialog):
+    def __init__(self, current_path="", parent=None):
+        super().__init__(parent)
+        self.setWindowTitle("Compare Revisions")
+        self.setMinimumWidth(520)
+        lay = QVBoxLayout(self)
+        intro = QLabel("Overlays two revisions of the same drawing.\n"
+                       "Geometry only in the old revision is drawn red, "
+                       "geometry only in the new revision is drawn blue.")
+        intro.setWordWrap(True)
+        lay.addWidget(intro)
+
+        box = QGroupBox("Files")
+        gl = QGridLayout(box)
+        gl.addWidget(QLabel("Old revision:"), 0, 0)
+        self.old_edit = QLineEdit(current_path)
+        gl.addWidget(self.old_edit, 0, 1)
+        b1 = QPushButton("Browse...")
+        b1.clicked.connect(lambda: self._pick(self.old_edit))
+        gl.addWidget(b1, 0, 2)
+        gl.addWidget(QLabel("New revision:"), 1, 0)
+        self.new_edit = QLineEdit()
+        gl.addWidget(self.new_edit, 1, 1)
+        b2 = QPushButton("Browse...")
+        b2.clicked.connect(lambda: self._pick(self.new_edit))
+        gl.addWidget(b2, 1, 2)
+        swap = QPushButton("Swap old and new")
+        swap.clicked.connect(self._swap)
+        gl.addWidget(swap, 2, 1)
+        lay.addWidget(box)
+
+        opts = QGroupBox("Settings")
+        ol = QGridLayout(opts)
+        ol.addWidget(QLabel("Detail:"), 0, 0)
+        self.dpi = QComboBox()
+        self.dpi.addItems(["100 dpi (fast)", "150 dpi (normal)",
+                           "200 dpi (fine)", "300 dpi (very fine, slow)"])
+        self.dpi.setCurrentIndex(1)
+        ol.addWidget(self.dpi, 0, 1)
+        ol.addWidget(QLabel("Sensitivity:"), 1, 0)
+        self.sens = QComboBox()
+        self.sens.addItems(["Low (ignore faint marks)", "Normal",
+                            "High (catch every mark)"])
+        self.sens.setCurrentIndex(1)
+        ol.addWidget(self.sens, 1, 1)
+        self.only_changed = QCheckBox("Only include pages that changed")
+        ol.addWidget(self.only_changed, 2, 0, 1, 2)
+        lay.addWidget(opts)
+
+        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok
+                                   | QDialogButtonBox.StandardButton.Cancel)
+        buttons.button(QDialogButtonBox.StandardButton.Ok).setText("Compare...")
+        buttons.accepted.connect(self._maybe_accept)
+        buttons.rejected.connect(self.reject)
+        lay.addWidget(buttons)
+
+    def _pick(self, edit):
+        path, _ = QFileDialog.getOpenFileName(self, "Choose PDF", "",
+                                               "PDF files (*.pdf)")
+        if path:
+            edit.setText(path)
+
+    def _swap(self):
+        a, b = self.old_edit.text(), self.new_edit.text()
+        self.old_edit.setText(b)
+        self.new_edit.setText(a)
+
+    def _maybe_accept(self):
+        if not os.path.exists(self.old_edit.text()):
+            QMessageBox.warning(self, "Compare Revisions",
+                                "Choose the old revision file.")
+            return
+        if not os.path.exists(self.new_edit.text()):
+            QMessageBox.warning(self, "Compare Revisions",
+                                "Choose the new revision file.")
+            return
+        if os.path.abspath(self.old_edit.text()) == os.path.abspath(self.new_edit.text()):
+            QMessageBox.warning(self, "Compare Revisions",
+                                "Both files are the same. Choose two different revisions.")
+            return
+        self.accept()
+
+    def old_path(self):
+        return self.old_edit.text()
+
+    def new_path(self):
+        return self.new_edit.text()
+
+    def selected_dpi(self):
+        return [100, 150, 200, 300][self.dpi.currentIndex()]
+
+    def threshold(self):
+        # higher threshold = less sensitive
+        return [95, 60, 30][self.sens.currentIndex()]
+
+    def changed_only(self):
+        return self.only_changed.isChecked()
+
+
+# ---------------------------------------------------------------------------
+# OCR dialog (Phase 4)
+# ---------------------------------------------------------------------------
+class OcrDialog(QDialog):
+    def __init__(self, ctx, langs, scan_pages, parent=None):
+        super().__init__(parent)
+        self.setWindowTitle("Make Scanned Pages Searchable")
+        self.setMinimumWidth(420)
+        lay = QVBoxLayout(self)
+        if scan_pages:
+            msg = ("%d of %d pages look like scans with no text."
+                   % (len(scan_pages), ctx.count))
+        else:
+            msg = ("Every page in this document already has text. "
+                   "Running OCR is unlikely to add anything.")
+        head = QLabel(msg)
+        head.setWordWrap(True)
+        lay.addWidget(head)
+
+        self.range_widget = PageRangeWidget(ctx.count, _current_page(parent),
+                                            "Pages to process")
+        lay.addWidget(self.range_widget)
+
+        opts = QGroupBox("Settings")
+        gl = QGridLayout(opts)
+        gl.addWidget(QLabel("Language:"), 0, 0)
+        self.lang = QComboBox()
+        self.lang.addItems(langs or ["eng"])
+        idx = self.lang.findText("eng")
+        if idx >= 0:
+            self.lang.setCurrentIndex(idx)
+        gl.addWidget(self.lang, 0, 1)
+        gl.addWidget(QLabel("Resolution:"), 1, 0)
+        self.dpi = QComboBox()
+        self.dpi.addItems(["200 dpi (fast)", "300 dpi (recommended)",
+                           "400 dpi (fine print)"])
+        self.dpi.setCurrentIndex(1)
+        gl.addWidget(self.dpi, 1, 1)
+        self.skip_text = QCheckBox("Skip pages that already have text")
+        self.skip_text.setChecked(True)
+        gl.addWidget(self.skip_text, 2, 0, 1, 2)
+        lay.addWidget(opts)
+
+        note = QLabel("The original file is not changed. The searchable copy "
+                      "is saved separately.")
+        note.setWordWrap(True)
+        note.setStyleSheet("color:#555;")
+        lay.addWidget(note)
+
+        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok
+                                   | QDialogButtonBox.StandardButton.Cancel)
+        buttons.button(QDialogButtonBox.StandardButton.Ok).setText("Run OCR...")
+        buttons.accepted.connect(self.accept)
+        buttons.rejected.connect(self.reject)
+        lay.addWidget(buttons)
+
+    def selected_lang(self):
+        return self.lang.currentText() or "eng"
+
+    def selected_dpi(self):
+        return [200, 300, 400][self.dpi.currentIndex()]
+
+    def skip_pages_with_text(self):
+        return self.skip_text.isChecked()

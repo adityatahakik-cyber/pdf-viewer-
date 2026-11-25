@@ -13,6 +13,13 @@ from . import icons
 from . import page_ops
 
 THUMB_W, THUMB_H = 150, 194
+THUMB_SIZES = {"small": (104, 134), "medium": (150, 194), "large": (200, 258)}
+
+
+def set_thumb_size(name):
+    """Change the thumbnail size used by every Pages panel."""
+    global THUMB_W, THUMB_H
+    THUMB_W, THUMB_H = THUMB_SIZES.get(name, THUMB_SIZES["medium"])
 
 
 def _icon(pm):
@@ -58,6 +65,15 @@ class ThumbList(QListWidget):
         self.verticalScrollBar().valueChanged.connect(lambda _: self._timer.start())
         view.pageChanged.connect(self.set_current)
         ctx.bus.pagesChanged.connect(self.refresh_after_edit)
+
+    def apply_size(self):
+        """Pick up a new thumbnail size from Preferences."""
+        self.setIconSize(QSize(THUMB_W, THUMB_H))
+        self.setGridSize(QSize(THUMB_W + 24, THUMB_H + 26))
+        self._placeholders.clear()
+        self._build_items()
+        self.set_current(min(self.view.cur_page, self.ctx.count - 1))
+        self._timer.start()
 
     def _on_item_clicked(self, it):
         if not self._reordering and not self._loading:
@@ -242,6 +258,7 @@ class ThumbList(QListWidget):
                                               default, "PDF files (*.pdf)")
         if not path:
             return
+        self.ctx.sync_markup()
         n = page_ops.extract_pages_to(self.ctx, pages, path)
         if n:
             QMessageBox.information(self, "Extract Pages",
@@ -327,10 +344,117 @@ class CommentsPanel(QFrame):
         a = item.data(Qt.ItemDataRole.UserRole)
         if a is None: return
         self.view.select_annot(a)
-        if a["kind"] in (annots.TOOL_NOTE, annots.TOOL_TYPEWRITER,
-                         annots.TOOL_HIGHLIGHT, annots.TOOL_UNDERLINE,
-                         annots.TOOL_STRIKEOUT):
+        if a["kind"] not in (annots.TOOL_STAMP, annots.TOOL_SIGNATURE):
             self.view.prompt_text_for_selected()
+
+
+class UserBookmarks(QWidget):
+    """The reader's own bookmarks, separate from the ones inside the PDF.
+
+    They are kept in the settings file, not written into the document, so
+    bookmarking a page never marks the file as changed.
+    """
+
+    def __init__(self, ctx, view):
+        super().__init__()
+        self.ctx, self.view = ctx, view
+        self.items = []
+        if ctx.settings is not None:
+            self.items = [b for b in ctx.settings.bookmarks(ctx.path)
+                          if isinstance(b, dict) and "page" in b]
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.setSpacing(2)
+        head = QHBoxLayout()
+        cap = QLabel("My bookmarks")
+        cap.setStyleSheet("color:#0046D5; font-weight:bold; padding:2px;")
+        head.addWidget(cap, 1)
+        add = QToolButton()
+        add.setText("Add")
+        add.setToolTip("Bookmark the page you are on")
+        add.clicked.connect(lambda: self.add_current())
+        head.addWidget(add)
+        lay.addLayout(head)
+        self.list = QListWidget()
+        self.list.setObjectName("SearchResults")
+        self.list.itemClicked.connect(self._go)
+        self.list.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self.list.customContextMenuRequested.connect(self._menu)
+        lay.addWidget(self.list)
+        self.hint = QLabel("None yet. Press Add to bookmark the page you are on.")
+        self.hint.setWordWrap(True)
+        self.hint.setStyleSheet("color:#5A5A5A; padding:2px 4px;")
+        lay.addWidget(self.hint)
+        self._refill()
+
+    def count(self):
+        return len(self.items)
+
+    def _refill(self):
+        self.items.sort(key=lambda b: (b.get("page", 0), b.get("title", "")))
+        self.list.clear()
+        for b in self.items:
+            it = QListWidgetItem("%s   (p. %d)" % (b.get("title", "Bookmark"),
+                                                   b.get("page", 0) + 1))
+            self.list.addItem(it)
+        n = len(self.items)
+        self.list.setVisible(n > 0)
+        self.list.setFixedHeight(min(170, 21 * n + 6))
+        self.hint.setVisible(n == 0)
+
+    def _store(self):
+        if self.ctx.settings is not None:
+            self.ctx.settings.set_bookmarks(self.ctx.path, self.items)
+            self.ctx.settings.save()
+
+    def add_current(self, title=None):
+        pno = self.view.cur_page
+        if title is None:
+            from PySide6.QtWidgets import QInputDialog
+            title, ok = QInputDialog.getText(self, "Add Bookmark", "Name:",
+                                             text="Page %d" % (pno + 1))
+            if not ok:
+                return False
+        title = (title or "").strip() or "Page %d" % (pno + 1)
+        self.items.append({"title": title, "page": pno})
+        self._refill()
+        self._store()
+        return True
+
+    def _go(self, it):
+        row = self.list.row(it)
+        if 0 <= row < len(self.items):
+            self.view.go_to_page(min(self.items[row]["page"], self.ctx.count - 1))
+
+    def _menu(self, pos):
+        it = self.list.itemAt(pos)
+        if it is None:
+            return
+        row = self.list.row(it)
+        m = QMenu(self)
+        m.addAction("Rename...", lambda: self.rename(row))
+        m.addAction("Delete", lambda: self.remove(row))
+        m.exec(self.list.viewport().mapToGlobal(pos))
+
+    def rename(self, row, title=None):
+        if not (0 <= row < len(self.items)):
+            return
+        if title is None:
+            from PySide6.QtWidgets import QInputDialog
+            title, ok = QInputDialog.getText(self, "Rename Bookmark", "Name:",
+                                             text=self.items[row].get("title", ""))
+            if not ok:
+                return
+        if title.strip():
+            self.items[row]["title"] = title.strip()
+            self._refill()
+            self._store()
+
+    def remove(self, row):
+        if 0 <= row < len(self.items):
+            del self.items[row]
+            self._refill()
+            self._store()
 
 
 class Sidebar(QFrame):
@@ -344,21 +468,32 @@ class Sidebar(QFrame):
         self.outline = OutlineTree(ctx, view)
         self.comments = CommentsPanel(ctx, view)
         self.tabs.addTab(self.thumbs, "Pages")
+        self.marks = UserBookmarks(ctx, view)
+        box = QWidget()
+        bl = QVBoxLayout(box)
+        bl.setContentsMargins(4, 4, 4, 4)
+        bl.setSpacing(4)
+        bl.addWidget(self.marks)
+        cap = QLabel("In this document")
+        cap.setStyleSheet("color:#0046D5; font-weight:bold; padding:2px;")
+        bl.addWidget(cap)
         if self.outline.empty:
-            box = QWidget()
-            bl = QVBoxLayout(box)
-            msg = QLabel("This document has no bookmarks.")
+            msg = QLabel("This document has no bookmarks of its own.")
             msg.setWordWrap(True)
-            msg.setStyleSheet("color:#5A5A5A; padding:8px;")
+            msg.setStyleSheet("color:#5A5A5A; padding:2px 4px;")
             bl.addWidget(msg)
             bl.addStretch(1)
-            self.tabs.addTab(box, "Bookmarks")
         else:
-            self.tabs.addTab(self.outline, "Bookmarks")
+            bl.addWidget(self.outline, 1)
+        self.tabs.addTab(box, "Bookmarks")
         self.tabs.addTab(self.comments, "Comments")
-        if not self.outline.empty:
+        start = ctx.settings.get("sidebar_start", "auto") if ctx.settings is not None else "auto"
+        if start == "auto" and (not self.outline.empty or self.marks.count()):
             self.tabs.setCurrentIndex(1)
         lay.addWidget(self.tabs)
+
+    def show_bookmarks(self):
+        self.tabs.setCurrentIndex(1)
 
 
 class SearchPanel(QFrame):
@@ -411,9 +546,6 @@ class SearchPanel(QFrame):
         nav.addWidget(self.prev_btn)
         nav.addWidget(self.next_btn)
         bl.addLayout(nav)
-        close = QPushButton("Close")
-        close.clicked.connect(self.closed.emit)
-        nav.addWidget(close)
         lay.addWidget(body)
         lay.addSpacing(6)
         self.results = QListWidget()
@@ -509,7 +641,7 @@ class DocTab(QWidget):
         self.split.addWidget(self.view)
         self.split.addWidget(self.search)
         self.split.setStretchFactor(1, 1)
-        self.split.setSizes([256, 900, 250])
+        self.split.setSizes([THUMB_W + 106, 900, 250])
         self.search.hide()
         lay = QVBoxLayout(self)
         lay.setContentsMargins(0, 0, 0, 0)
@@ -531,6 +663,18 @@ class DocTab(QWidget):
 
     def hide_search(self):
         self.search.hide()
+
+    def toggle_search(self, term=None):
+        """Show the search panel, or hide it if it is already open.
+
+        Returns True when the panel ends up visible.
+        """
+        if self.search.isVisible() and not term:
+            self.hide_search()
+            self.view.setFocus()
+            return False
+        self.show_search(term)
+        return True
         self.view.set_hits([])
         self.view.setFocus()
 

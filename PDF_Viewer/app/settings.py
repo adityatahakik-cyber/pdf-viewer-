@@ -44,6 +44,33 @@ class Settings:
             for k, _ in sorted(files.items(), key=lambda kv: kv[1].get("ts", 0))[: len(files) - 300]:
                 del files[k]
 
+    # ---- pinned files ---------------------------------------------------------
+    def pinned(self):
+        return [p for p in self.data.get("pinned", []) if os.path.exists(p)]
+
+    def is_pinned(self, path):
+        return any(os.path.normcase(p) == os.path.normcase(path)
+                   for p in self.data.get("pinned", []))
+
+    def set_pinned(self, path, on):
+        lst = [p for p in self.data.get("pinned", [])
+               if os.path.normcase(p) != os.path.normcase(path)]
+        if on:
+            lst.append(path)
+        self.data["pinned"] = lst[:20]
+
+    # ---- the user's own bookmarks, kept per file ---------------------------------
+    def bookmarks(self, path):
+        return list(self.data.get("bookmarks", {}).get(os.path.normcase(path), []))
+
+    def set_bookmarks(self, path, items):
+        allb = self.data.setdefault("bookmarks", {})
+        key = os.path.normcase(path)
+        if items:
+            allb[key] = items
+        else:
+            allb.pop(key, None)
+
     def save(self):
         tmp = self.path + ".tmp"
         try:

@@ -13,6 +13,7 @@ from . import annotations as annots
 from .annotations import (TOOL_SELECT, TOOL_HAND, TOOL_ZOOMBOX, TOOL_HIGHLIGHT,
     TOOL_UNDERLINE, TOOL_STRIKEOUT, TOOL_NOTE, TOOL_TYPEWRITER, TOOL_PEN,
     TOOL_LINE, TOOL_ARROW, TOOL_RECT, TOOL_ELLIPSE, TOOL_CLOUD, TOOL_STAMP,
+    TOOL_SIGNATURE, TOOL_DATE,
     TEXT_TOOLS, CLICK_TOOLS, DRAG_TOOLS, STROKE_TOOLS, COLORS, STAMPS,
     STAMP_COLORS, HIGHLIGHT_OPACITY, AddAnnotation, DeleteAnnotation, make)
 
@@ -56,13 +57,14 @@ class PdfView(QAbstractScrollArea):
     navChanged = Signal()
     exitRequested = Signal()
     annotationsChanged = Signal()
+    snapshotTaken = Signal(object)
 
     def __init__(self, ctx, pool, presentation=False, parent=None):
         super().__init__(parent)
         self.ctx, self.pool, self.presentation = ctx, pool, presentation
         self.cid = pool.register(self)
         self.zoom = 1.0
-        self.fit_mode = "page" if presentation else "width"
+        self.fit_mode = "page"
         self.mode = "single" if presentation else "continuous"
         self.rot = 0
         self.cur_page = 0
@@ -99,6 +101,17 @@ class PdfView(QAbstractScrollArea):
         # form fields
         self.show_forms = True
         self._widget_cache = {}
+        # snapshot
+        self._snap_flash = None
+        # reading comfort
+        self.reading_mode = "normal"      # normal | night | sepia
+        self.cover_offset = False         # two-page view with page 1 alone
+        self._bg_normal = QColor(self.bg)
+        # signatures
+        self.sig_path = None
+        self.sig_width = 160.0            # points
+        self.date_format = "%d-%m-%Y"
+        self._sig_cache = {}
         self.setFrameShape(QFrame.Shape.NoFrame if presentation else QFrame.Shape.StyledPanel)
         self.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff if presentation
                                         else Qt.ScrollBarPolicy.ScrollBarAlwaysOn)
@@ -150,8 +163,21 @@ class PdfView(QAbstractScrollArea):
         if self.mode == "single":
             return [[self.cur_page]]
         if self.mode == "facing":
+            if self.cover_offset:
+                return [[0]] + [list(range(i, min(i + 2, n))) for i in range(1, n, 2)]
             return [list(range(i, min(i + 2, n))) for i in range(0, n, 2)]
         return [[i] for i in range(n)]
+
+    def _spread(self, pno):
+        """The pages shown side by side with pno in two-page view."""
+        n = self.ctx.count
+        if self.cover_offset:
+            if pno == 0:
+                return [0]
+            first = pno - ((pno - 1) % 2)
+        else:
+            first = pno - pno % 2
+        return [q for q in (first, first + 1) if q < n]
 
     def _relayout(self):
         s = self._scale()
@@ -276,8 +302,13 @@ class PdfView(QAbstractScrollArea):
         vh = self.viewport().height() - 2 * self.margin
         row = [self.cur_page]
         if self.mode == "facing":
-            first = self.cur_page - self.cur_page % 2
-            row = [p for p in (first, first + 1) if p < self.ctx.count]
+            row = self._spread(self.cur_page)
+            if len(row) == 1 and self.ctx.count >= 2:
+                # A page on its own (the cover, or an odd last page) must not
+                # set the zoom, or the full spreads next to it would not fit.
+                full = self._spread(1 if self.cover_offset else 0)
+                if len(full) == 2:
+                    row = full
         wpt = sum(self._disp_size(p)[0] for p in row)
         hpt = max(self._disp_size(p)[1] for p in row)
         ppp = self._ppp()
@@ -370,13 +401,33 @@ class PdfView(QAbstractScrollArea):
             self.horizontalScrollBar().setValue(round(r.center().x() - vw / 2))
         if self.cur_page != pno:
             self.cur_page = pno
+        self._center_row(pno)
         self.pageChanged.emit(pno)
         self.viewport().update()
 
+    def _center_row(self, pno):
+        """Centre this page's row sideways when a wider page elsewhere in the
+        document (an A3 sheet among A4s, say) makes the view scroll."""
+        vw = self.viewport().width()
+        if self.content_w <= vw or not (0 <= pno < len(self.rects)):
+            return
+        pages = next((row for _, _, row in self.rows if pno in row), [pno])
+        rs = [self.rects[q] for q in pages if self.rects[q] is not None]
+        if not rs:
+            return
+        x0 = min(r.left() for r in rs)
+        x1 = max(r.right() for r in rs)
+        if x1 - x0 <= vw:
+            self.horizontalScrollBar().setValue(int((x0 + x1) / 2 - vw / 2))
+
     def step_page(self, d):
-        step = 2 if self.mode == "facing" else 1
-        base = self.cur_page - self.cur_page % 2 if self.mode == "facing" else self.cur_page
-        self.go_to_page(base + d * step, record=False)
+        if self.mode == "facing":
+            row = self._spread(self.cur_page)
+            target = (row[-1] + 1) if d > 0 else (row[0] - 1)
+            target = max(0, min(self.ctx.count - 1, target))
+            self.go_to_page(self._spread(target)[0], record=False)
+            return
+        self.go_to_page(self.cur_page + d, record=False)
 
     def can_back(self):
         return self.hist_pos > 0
@@ -497,6 +548,8 @@ class PdfView(QAbstractScrollArea):
                 my = (Y0 + (ty + 0.5) * TILE) / dpr - cy
                 tile_jobs.append((mx * mx + my * my, key, self.ctx.job(
                     kind="tile", pno=pno, scale=sd, rot=self.rot, tx=tx, ty=ty, tile=TILE)))
+            if self.reading_mode != "normal":
+                self._apply_reading_filter(p, vis_r)
             self._paint_overlays(p, pno, pr)
         tile_jobs.sort(key=lambda t: t[0])
         visible_jobs = preview_jobs + [(k, j) for _, k, j in tile_jobs]
@@ -507,8 +560,40 @@ class PdfView(QAbstractScrollArea):
                     bg.append(self._preview_job(q))
         self._send(PRIO_VISIBLE, visible_jobs)
         self._send(PRIO_BACKGROUND, bg)
-        if self._rubber is None and self._drag and self._drag.get("kind") == "zoombox":
+        if self._rubber is None and self._drag and self._drag.get("kind") in ("zoombox", "snapshot"):
             pass
+
+    def _apply_reading_filter(self, p, r):
+        """Tint the rendered page for night or sepia reading.
+
+        Done at paint time, so the file is untouched and markup keeps its
+        real colours on top.
+        """
+        p.save()
+        if self.reading_mode == "night":
+            p.setCompositionMode(QPainter.CompositionMode.CompositionMode_Difference)
+            p.fillRect(r, QColor(255, 255, 255))
+            p.setCompositionMode(QPainter.CompositionMode.CompositionMode_Multiply)
+            p.fillRect(r, QColor(222, 222, 222))
+        elif self.reading_mode == "sepia":
+            p.setCompositionMode(QPainter.CompositionMode.CompositionMode_Multiply)
+            p.fillRect(r, QColor(244, 229, 196))
+        p.restore()
+
+    def set_reading_mode(self, mode):
+        self.reading_mode = mode if mode in ("night", "sepia") else "normal"
+        if not self.presentation:
+            self.bg = QColor("#1B1B1B") if self.reading_mode == "night" else QColor(self._bg_normal)
+        self.viewport().update()
+
+    def set_cover_offset(self, on):
+        on = bool(on)
+        if on == self.cover_offset:
+            return
+        self.cover_offset = on
+        keep = self.cur_page
+        self._relayout()
+        self.go_to_page(keep, record=False)
 
     def _preview_job(self, pno):
         w, h = self.ctx.sizes[pno]
@@ -570,6 +655,15 @@ class PdfView(QAbstractScrollArea):
         self._sent.clear()
 
     def _paint_overlays(self, p, pno, pr):
+        # brief highlight showing the region just copied
+        if self._snap_flash and self._snap_flash[0] == pno:
+            vr = self.page_to_vp(pno, self._snap_flash[1], pr)
+            if vr is not None:
+                p.save()
+                p.setPen(QPen(QColor(40, 110, 230), 2))
+                p.setBrush(QColor(120, 170, 255, 70))
+                p.drawRect(vr)
+                p.restore()
         # form-field tint (drawn under everything else)
         if self.show_forms:
             widgets = self.page_widgets(pno)
@@ -720,8 +814,25 @@ class PdfView(QAbstractScrollArea):
             self._draw_cloud(p, a, pno, pr, col, w)
         elif k == TOOL_STAMP:
             self._draw_stamp(p, a, pno, pr)
+        elif k == TOOL_SIGNATURE:
+            pm = self._sig_pixmap(a.get("image"))
+            if pm is not None:
+                p.setOpacity(1.0)
+                p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
+                p.drawPixmap(self.page_to_vp(pno, a["rect"], pr), pm, QRectF(pm.rect()))
 
         p.restore()
+
+    def _sig_pixmap(self, path):
+        if not path:
+            return None
+        pm = self._sig_cache.get(path)
+        if pm is None:
+            pm = QPixmap(path)
+            if pm.isNull():
+                return None
+            self._sig_cache[path] = pm
+        return pm
 
     def _draw_note_icon(self, p, c, col):
         size = 18
@@ -806,7 +917,7 @@ class PdfView(QAbstractScrollArea):
             x, y = a["point"]
             r = self.page_to_vp(pno, (x, y, x, y), pr)
             return QRectF(r.left(), r.top() - 18, 18, 18)
-        if k in (TOOL_RECT, TOOL_ELLIPSE, TOOL_TYPEWRITER, TOOL_STAMP):
+        if k in (TOOL_RECT, TOOL_ELLIPSE, TOOL_TYPEWRITER, TOOL_STAMP, TOOL_SIGNATURE):
             return self.page_to_vp(pno, a["rect"], pr)
         if k in (TOOL_LINE, TOOL_ARROW):
             x1, y1 = a["p1"]; x2, y2 = a["p2"]
@@ -977,7 +1088,8 @@ class PdfView(QAbstractScrollArea):
     def _apply_cursor(self):
         cross_tools = {TOOL_ZOOMBOX, TOOL_NOTE, TOOL_TYPEWRITER, TOOL_PEN,
                        TOOL_LINE, TOOL_ARROW, TOOL_RECT, TOOL_ELLIPSE,
-                       TOOL_CLOUD, TOOL_STAMP}
+                       TOOL_CLOUD, TOOL_STAMP, TOOL_SIGNATURE, TOOL_DATE,
+                       "snapshot"}
         if self.tool == TOOL_HAND:
             cur = Qt.CursorShape.OpenHandCursor
         elif self.tool in TEXT_TOOLS:
@@ -996,6 +1108,54 @@ class PdfView(QAbstractScrollArea):
             if rect[0] <= x <= rect[2] and rect[1] <= y <= rect[3]:
                 return ln
         return None
+
+    # ======================================================================
+    # snapshot
+    # ======================================================================
+    def take_snapshot(self, vp_rect, dpi=300, to_clipboard=True):
+        """Re-render the chosen viewport region at high DPI and copy it.
+
+        Rendering again at 300 dpi (rather than grabbing the screen pixels)
+        means the snapshot is sharp enough to drop into a report, however far
+        out the page is zoomed on screen.
+        """
+        from PySide6.QtWidgets import QApplication
+        from .worker import fitz as _fitz
+        tl = self.vp_to_page(QPointF(vp_rect.left(), vp_rect.top()), nearest=True)
+        br = self.vp_to_page(QPointF(vp_rect.right(), vp_rect.bottom()), nearest=True)
+        if tl is None or br is None:
+            return None
+        pno = tl[0]
+        x0, x1 = sorted((tl[1], br[1]))
+        y0, y1 = sorted((tl[2], br[2]))
+        pw, ph = self.ctx.sizes[pno]
+        x0, x1 = max(0.0, x0), min(pw, x1)
+        y0, y1 = max(0.0, y0), min(ph, y1)
+        if x1 - x0 < 1 or y1 - y0 < 1:
+            return None
+        try:
+            self.ctx.sync_markup()       # so the picture includes unsaved markup
+            page = self.ctx.doc.load_page(pno)
+            zoom = dpi / 72.0
+            pix = page.get_pixmap(matrix=_fitz.Matrix(zoom, zoom),
+                                  clip=_fitz.Rect(x0, y0, x1, y1), alpha=False)
+            img = QImage(pix.samples, pix.width, pix.height, pix.stride,
+                         QImage.Format.Format_RGB888).copy()
+        except Exception as e:
+            print("snapshot failed:", e)
+            return None
+        if to_clipboard:
+            QApplication.clipboard().setImage(img)
+        self.snapshotTaken.emit(img)
+        # flash the region so it is clear something happened
+        self._snap_flash = (pno, (x0, y0, x1, y1))
+        QTimer.singleShot(260, self._clear_snap_flash)
+        self.viewport().update()
+        return img
+
+    def _clear_snap_flash(self):
+        self._snap_flash = None
+        self.viewport().update()
 
     # ======================================================================
     # form fields
@@ -1113,8 +1273,8 @@ class PdfView(QAbstractScrollArea):
                 self.tool in STROKE_TOOLS or self.tool in TEXT_TOOLS:
             self._markup_press(pos, base)
             return
-        if self.tool == "zoombox":
-            self._drag = dict(base, kind="zoombox")
+        if self.tool in ("zoombox", "snapshot"):
+            self._drag = dict(base, kind=self.tool)
             self._rubber = QRubberBand(QRubberBand.Shape.Rectangle, self.viewport())
             self._rubber.setGeometry(QRect(pos.toPoint(), QSize()))
             self._rubber.show()
@@ -1190,7 +1350,7 @@ class PdfView(QAbstractScrollArea):
                 self.viewport().setCursor(Qt.CursorShape.ClosedHandCursor)
             self.horizontalScrollBar().setValue(round(d["h"] - delta.x()))
             self.verticalScrollBar().setValue(round(d["v"] - delta.y()))
-        elif d["kind"] == "zoombox":
+        elif d["kind"] in ("zoombox", "snapshot"):
             self._rubber.setGeometry(QRect(d["start"].toPoint(), pos.toPoint()).normalized())
         elif d["kind"] == "select" and d["moved"]:
             self._extend_selection(pos)
@@ -1230,6 +1390,12 @@ class PdfView(QAbstractScrollArea):
         if self.presentation or d is None:
             return
         pos = e.position()
+        if d["kind"] == "snapshot":
+            rect = self._rubber.geometry()
+            self._rubber.hide(); self._rubber.deleteLater(); self._rubber = None
+            if rect.width() > 6 and rect.height() > 6:
+                self.take_snapshot(rect)
+            return
         if d["kind"] == "zoombox":
             rect = self._rubber.geometry()
             self._rubber.hide()
@@ -1266,7 +1432,7 @@ class PdfView(QAbstractScrollArea):
             a = self._annot_hit_test(e.position())
             if a is not None:
                 self.selected_annot = a
-                if a["kind"] in (TOOL_NOTE, TOOL_TYPEWRITER):
+                if a["kind"] not in (TOOL_STAMP, TOOL_SIGNATURE):
                     self._prompt_text(a)
                 self.viewport().update()
                 return
@@ -1380,8 +1546,35 @@ class PdfView(QAbstractScrollArea):
                 self.viewport().update()
             return
         if self.tool == TOOL_NOTE:
-            self._add_annot(make(TOOL_NOTE, pno, point=(x, y),
-                                 color=annots.DEFAULT_NOTE_COLOR, text=""))
+            # A comment with nothing in it is no use, so ask for the text
+            # first and only place the marker if something was typed.
+            from PySide6.QtWidgets import QInputDialog
+            text, ok = QInputDialog.getMultiLineText(
+                self, "Add Comment", "Comment for page %d:" % (pno + 1), "")
+            if ok and text.strip():
+                self._add_annot(make(TOOL_NOTE, pno, point=(x, y),
+                                     color=annots.DEFAULT_NOTE_COLOR,
+                                     text=text.strip()))
+            return
+        if self.tool == TOOL_SIGNATURE:
+            pm = self._sig_pixmap(self.sig_path)
+            if pm is None:
+                return
+            pw, ph = self.ctx.sizes[pno]
+            w = min(float(self.sig_width), pw * 0.9)
+            h = w * pm.height() / max(1, pm.width())
+            x0 = max(0.0, min(pw - w, x - w / 2))
+            y0 = max(0.0, min(ph - h, y - h / 2))
+            self._add_annot(make(TOOL_SIGNATURE, pno, rect=(x0, y0, x0 + w, y0 + h),
+                                 image=self.sig_path))
+            self.set_tool(TOOL_SELECT)
+            return
+        if self.tool == TOOL_DATE:
+            from datetime import date
+            text = date.today().strftime(self.date_format)
+            self._add_annot(make(TOOL_TYPEWRITER, pno, rect=(x, y - 8, x + 110, y + 10),
+                                 text=text, color="black", fontsize=11))
+            self.set_tool(TOOL_SELECT)
             return
         if self.tool == TOOL_STAMP:
             w, h = 110, 30
@@ -1536,7 +1729,8 @@ class PdfView(QAbstractScrollArea):
     def _prompt_text(self, item):
         # inline dialog for free-text and sticky note
         from PySide6.QtWidgets import QInputDialog
-        text, ok = QInputDialog.getMultiLineText(self, "Text", "Enter text:",
+        title = "Text" if item.get("kind") == TOOL_TYPEWRITER else "Comment"
+        text, ok = QInputDialog.getMultiLineText(self, title, "%s:" % title,
                                                  item.get("text", ""))
         if ok:
             item["text"] = text

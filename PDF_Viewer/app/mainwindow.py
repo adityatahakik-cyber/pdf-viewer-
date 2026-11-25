@@ -1,7 +1,7 @@
 import os
 
-from PySide6.QtCore import Qt, Signal, QSize, QTimer, QByteArray, QRectF
-from PySide6.QtGui import QAction, QKeySequence, QActionGroup, QIntValidator, QImage, QPainter, QPixmap, QColor, QIcon
+from PySide6.QtCore import Qt, Signal, QSize, QTimer, QByteArray, QRectF, QUrl
+from PySide6.QtGui import QAction, QKeySequence, QActionGroup, QIntValidator, QImage, QPainter, QPixmap, QColor, QIcon, QDesktopServices
 from PySide6.QtWidgets import (QMainWindow, QWidget, QTabWidget, QStackedWidget, QToolBar, QLabel,
                                QLineEdit, QComboBox, QFileDialog, QMessageBox, QInputDialog, QVBoxLayout,
                                QHBoxLayout, QFrame, QPushButton, QListWidget, QListWidgetItem, QDialog,
@@ -13,12 +13,21 @@ from . import icons
 from .document import DocContext, FILE_TYPES, paper_name
 from .panels import DocTab
 from .pdfview import PdfView
+from .ribbon import Ribbon, RIBBON_QSS
 from .pool import RenderPool
 from .worker import fitz
 from . import annotations as annots
 from .annotations import COLORS, STAMPS
 from . import page_ops
 from . import dialogs
+from . import compare as cmp_mod
+from . import ocr as ocr_mod
+from . import prefs as prefs_mod
+from . import panels as panels_mod
+from .signatures import SignatureStore, SignatureDialog
+import re
+import subprocess
+import sys as _sys
 
 APP_NAME = "PDF_Viewer"
 VERSION = "1.0"
@@ -47,10 +56,7 @@ class StartPage(QWidget):
         tl = QVBoxLayout()
         t = QLabel(APP_NAME)
         t.setObjectName("StartTitle")
-        s = QLabel("Opens PDF files on this computer. No internet connection needed.")
-        s.setObjectName("StartSub")
         tl.addWidget(t)
-        tl.addWidget(s)
         bl.addLayout(tl, 1)
         outer.addWidget(banner)
 
@@ -81,18 +87,6 @@ class StartPage(QWidget):
         hint.setStyleSheet("color:#215DC6; padding:4px;")
         xl.addWidget(hint)
         pl.addWidget(box)
-        pl.addSpacing(14)
-        head2 = QLabel("Details")
-        head2.setObjectName("TaskHeader")
-        pl.addWidget(head2)
-        box2 = QFrame()
-        box2.setObjectName("TaskBody")
-        yl = QVBoxLayout(box2)
-        yl.setContentsMargins(10, 8, 10, 10)
-        det = QLabel("Ctrl+O  Open\nCtrl+P  Print\nCtrl+F  Find\nF4  Pages panel\nCtrl+L  Present")
-        det.setStyleSheet("color:#000000;")
-        yl.addWidget(det)
-        pl.addWidget(box2)
         pl.addStretch(1)
         body.addWidget(pane)
 
@@ -179,7 +173,10 @@ class MainWindow(QMainWindow):
         self.stack.addWidget(self.tabs)
         self.setCentralWidget(self.stack)
 
+        panels_mod.set_thumb_size(self.settings.get("thumb_size", "medium"))
+        self.sig_store = SignatureStore(self.settings.dir)
         self._make_actions()
+        self._build_registry()
         self._make_menus()
         self._make_toolbar()
         self._make_status()
@@ -241,22 +238,28 @@ class MainWindow(QMainWindow):
                              "Highlight text (select text, then click)")
         self.a_underline = A("&Underline", vt("underline"), "Ctrl+U", "underline", True, "Underline text")
         self.a_strike = A("&Strikethrough", vt("strikeout"), "Ctrl+Shift+K", "strikeout", True, "Strike through text")
-        self.a_note = A("Sticky &Note", vt("note"), "N", "note", True, "Add a sticky note")
         self.a_typewriter = A("&Text Box", vt("typewriter"), "T", "typewriter", True, "Type text on the page")
         self.a_pen = A("&Pen", vt("pen"), "P", "pen", True, "Freehand drawing")
         self.a_line = A("&Line", vt("line"), None, "line", True, "Draw a line")
         self.a_arrow = A("&Arrow", vt("arrow"), None, "arrow", True, "Draw an arrow")
         self.a_rect_shape = A("&Rectangle", vt("rectangle"), None, "rect_shape", True, "Draw a rectangle")
         self.a_ellipse = A("&Ellipse", vt("ellipse"), None, "ellipse", True, "Draw an ellipse")
-        self.a_cloud = A("&Cloud", vt("cloud"), "C", "cloud", True,
-                         "Draw a revision cloud (click to add points, Enter or double-click to finish)")
         self.a_stamp = A("St&amp", vt("stamp"), None, "stamp", True, "Add a stamp")
+        self.a_snapshot = A("S&napshot", vt("snapshot"), "S", "snapshot", True,
+                            "Drag a box to copy that area as a picture")
+        self.a_note = A("&Comment", vt("note"), "N", "note", True,
+                        "Click a spot on the page and type a comment")
+        self.a_signature = A("&Sign", vt("signature"), None, "signature", True,
+                             "Click where your signature should go")
+        self.a_date = A("&Date", vt("datestamp"), None, "datestamp", True,
+                        "Click to place today's date")
         g2 = QActionGroup(self)
-        for a in (self.a_hand, self.a_select, self.a_zbox,
+        for a in (self.a_hand, self.a_select, self.a_zbox, self.a_snapshot,
+                  self.a_note, self.a_signature, self.a_date,
                   self.a_highlight, self.a_underline, self.a_strike,
-                  self.a_note, self.a_typewriter, self.a_pen,
+                  self.a_typewriter, self.a_pen,
                   self.a_line, self.a_arrow, self.a_rect_shape, self.a_ellipse,
-                  self.a_cloud, self.a_stamp):
+                  self.a_stamp):
             g2.addAction(a)
         self.a_select.setChecked(True)
         # Save / undo / redo / flatten / delete
@@ -315,6 +318,42 @@ class MainWindow(QMainWindow):
                                  self._images_to_pdf_dialog, None, "images_to_pdf")
         self.a_export_images = A("E&xport Pages as Images...",
                                  self._export_images_dialog, None, "export_image")
+        self.a_compare = A("&Compare Revisions...", self._compare_dialog,
+                           None, "compare",
+                           tip="Overlay two revisions and colour what changed")
+        self.a_ocr = A("Make Scanned Pages &Searchable...", self._ocr_dialog,
+                       None, "ocr",
+                       tip="Add a text layer to scanned pages using OCR")
+        self.a_sig_manage = A("&Manage Signatures...", self._manage_signatures,
+                              None, "signature",
+                              tip="Draw, import or delete saved signatures")
+        self.a_read_normal = A("&Normal", lambda: self._set_reading("normal"),
+                               None, "page_plain", True, "Show pages as they are")
+        self.a_read_night = A("N&ight", lambda: self._set_reading("night"),
+                              None, "night", True,
+                              "Light text on a dark page, easier in a dark room")
+        self.a_read_sepia = A("&Sepia", lambda: self._set_reading("sepia"),
+                              None, "sepia", True, "Warm paper tint")
+        g3 = QActionGroup(self)
+        for a in (self.a_read_normal, self.a_read_night, self.a_read_sepia):
+            g3.addAction(a)
+        {"night": self.a_read_night, "sepia": self.a_read_sepia}.get(
+            self.settings.get("reading_mode", "normal"), self.a_read_normal).setChecked(True)
+        self.a_cover = A("&Cover Page First", self._toggle_cover, None, "cover", True,
+                         "In two-page view, show page 1 on its own like a book cover")
+        self.a_cover.setChecked(bool(self.settings.get("cover_offset", False)))
+        self.a_add_bookmark = A("Add &Bookmark", self._add_bookmark, "Ctrl+B",
+                                "bookmark_add", tip="Bookmark the page you are on")
+        self.a_show_folder = A("Show in &Folder", self._show_in_folder, None, "folder",
+                               tip="Open the folder that holds this file")
+        self.a_save_copy = A("Save a Cop&y...", self._save_copy, None, "save_copy",
+                             tip="Save a copy and keep working on this file")
+        self.a_pin = A("&Pin to Recent List", self._toggle_pin, None, "pin", True,
+                       "Keep this file at the top of the recent list")
+        self.a_open_folder = A("Open &All PDFs in a Folder...", self._open_folder,
+                               None, "folder")
+        self.a_prefs = A("&Preferences...", self._show_prefs, "Ctrl+,", "prefs",
+                         tip="Defaults, keyboard shortcuts and appearance")
         self.a_forms = A("Highlight &Form Fields", self._toggle_forms,
                          None, "form", True,
                          tip="Shade fillable form fields in light blue")
@@ -325,21 +364,27 @@ class MainWindow(QMainWindow):
                             self.a_rot_ccw, self.a_hand, self.a_select, self.a_zbox, self.a_first,
                             self.a_last, self.a_prev, self.a_next, self.a_goto, self.a_present,
                             self.a_find_next, self.a_find_prev,
-                            self.a_highlight, self.a_underline, self.a_strike, self.a_note,
+                            self.a_highlight, self.a_underline, self.a_strike,
                             self.a_typewriter, self.a_pen, self.a_line, self.a_arrow,
-                            self.a_rect_shape, self.a_ellipse, self.a_cloud, self.a_stamp,
+                            self.a_rect_shape, self.a_ellipse, self.a_stamp,
                             self.a_save, self.a_save_as, self.a_flatten,
                             self.a_insert_before, self.a_insert_after, self.a_delete_page,
                             self.a_duplicate_page, self.a_rot_cw_page, self.a_rot_ccw_page,
                             self.a_extract, self.a_reverse_order, self.a_split,
-                            self.a_compress, self.a_export_images]
+                            self.a_compress, self.a_export_images,
+                            self.a_snapshot, self.a_ocr,
+                            self.a_note, self.a_signature, self.a_date,
+                            self.a_add_bookmark, self.a_show_folder,
+                            self.a_save_copy, self.a_pin]
         self.markup_tool_actions = {
             "highlight": self.a_highlight, "underline": self.a_underline,
-            "strikeout": self.a_strike, "note": self.a_note,
+            "strikeout": self.a_strike,
             "typewriter": self.a_typewriter, "pen": self.a_pen,
             "line": self.a_line, "arrow": self.a_arrow,
             "rectangle": self.a_rect_shape, "ellipse": self.a_ellipse,
-            "cloud": self.a_cloud, "stamp": self.a_stamp,
+            "stamp": self.a_stamp, "snapshot": self.a_snapshot,
+            "note": self.a_note, "signature": self.a_signature,
+            "datestamp": self.a_date,
         }
         self.context_actions = [self.a_copy, self.a_selall, None, self.a_hand, self.a_select, self.a_zbox,
                                 None, self.a_zin, self.a_zout, self.a_fitpage, self.a_fitwidth, None,
@@ -350,6 +395,7 @@ class MainWindow(QMainWindow):
         mb.setNativeMenuBar(False)  # keep the XP menu bar inside the window on every OS
         m = mb.addMenu("&File")
         m.addAction(self.a_open)
+        m.addAction(self.a_open_folder)
         self.recent_menu = m.addMenu("Open &Recent")
         m.addAction(self.a_reload)
         m.addAction(self.a_close)
@@ -357,6 +403,10 @@ class MainWindow(QMainWindow):
         m.addAction(self.a_save)
         m.addAction(self.a_save_as)
         m.addAction(self.a_flatten)
+        m.addAction(self.a_save_copy)
+        m.addSeparator()
+        m.addAction(self.a_show_folder)
+        m.addAction(self.a_pin)
         m.addSeparator()
         cm = m.addMenu(icons.icon("combine"), "&Create / Combine")
         cm.addAction(self.a_combine)
@@ -374,14 +424,16 @@ class MainWindow(QMainWindow):
         m.addAction(self.a_exit)
         m = mb.addMenu("&Edit")
         for a in (self.a_undo, self.a_redo, None, self.a_copy, self.a_selall, None,
-                  self.a_delete_annot, None, self.a_find, self.a_find_next, self.a_find_prev):
+                  self.a_delete_annot, None, self.a_find, self.a_find_next, self.a_find_prev,
+                  None, self.a_prefs):
             m.addSeparator() if a is None else m.addAction(a)
         m = mb.addMenu("&Markup")
         for a in (self.a_highlight, self.a_underline, self.a_strike, None,
-                  self.a_note, self.a_typewriter, None,
+                  self.a_typewriter, None,
                   self.a_pen, self.a_line, self.a_arrow, None,
-                  self.a_rect_shape, self.a_ellipse, self.a_cloud, None,
-                  self.a_stamp):
+                  self.a_rect_shape, self.a_ellipse, None,
+                  self.a_stamp, None, self.a_note, None,
+                  self.a_signature, self.a_sig_manage, self.a_date):
             m.addSeparator() if a is None else m.addAction(a)
         m = mb.addMenu("&Document")
         for a in (self.a_insert_before, self.a_insert_after,
@@ -390,6 +442,11 @@ class MainWindow(QMainWindow):
                   self.a_delete_page, self.a_extract, None,
                   self.a_reverse_order):
             m.addSeparator() if a is None else m.addAction(a)
+        m = mb.addMenu("&Review")
+        m.addAction(self.a_compare)
+        m.addAction(self.a_snapshot)
+        m.addSeparator()
+        m.addAction(self.a_ocr)
         m = mb.addMenu("&View")
         for a in (self.a_zin, self.a_zout, self.a_actual, self.a_fitpage, self.a_fitwidth, None,
                   self.a_single, self.a_cont, self.a_facing, None, self.a_rot_cw, self.a_rot_ccw, None):
@@ -401,6 +458,11 @@ class MainWindow(QMainWindow):
         for a in (self.a_first, self.a_prev, self.a_next, self.a_last, None, self.a_goto, None,
                   self.a_back, self.a_fwd):
             nm.addSeparator() if a is None else nm.addAction(a)
+        rm = m.addMenu("&Reading Mode")
+        for a in (self.a_read_normal, self.a_read_night, self.a_read_sepia):
+            rm.addAction(a)
+        m.addAction(self.a_cover)
+        m.addAction(self.a_add_bookmark)
         for a in (None, self.a_sidebar, self.a_forms, self.a_full, self.a_present,
                   None, self.a_xpframe):
             m.addSeparator() if a is None else m.addAction(a)
@@ -410,130 +472,214 @@ class MainWindow(QMainWindow):
         m.addAction(self.a_about)
 
     def _make_toolbar(self):
-        tb = QToolBar("Standard Buttons")
-        tb.setMovable(False)
-        tb.setIconSize(QSize(24, 24))
-        tb.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonIconOnly)
-        self.addToolBar(tb)
-        tb.addAction(self.a_back)
-        tb.addAction(self.a_fwd)
-        tb.addSeparator()
-        tb.addAction(self.a_open)
-        tb.addAction(self.a_print)
-        tb.addSeparator()
-        tb.addAction(self.a_prev)
-        tb.addAction(self.a_next)
+        """Build the Excel-style ribbon, one tab per group of related tools."""
+        self.ribbon = Ribbon()
+        self.ribbon.setStyleSheet(RIBBON_QSS)
+
+        # ---------------- Home ----------------
+        home = self.ribbon.add_tab("home", "Home")
+
+        g = home.add_group("File")
+        g.add_big(self.a_open)
+        g.add_big(self.a_save)
+        g.add_small(self.a_save_as, "Save As")
+        g.add_small(self.a_print, "Print")
+        g.add_small(self.a_close, "Close")
+
+        g = home.add_group("Edit")
+        g.add_big(self.a_undo)
+        g.add_big(self.a_redo)
+        g.add_small(self.a_copy, "Copy")
+        g.add_small(self.a_selall, "Select All")
+
+        g = home.add_group("Pages")
         self.page_edit = QLineEdit()
-        self.page_edit.setFixedWidth(42)
+        self.page_edit.setFixedWidth(52)
         self.page_edit.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.page_edit.setValidator(QIntValidator(1, 999999))
         self.page_edit.returnPressed.connect(self._page_entered)
-        self.page_edit.setToolTip("Page number - type a number and press Enter")
         self.page_total = QLabel(" / 0 ")
-        tb.addWidget(self._spacer(4))
-        tb.addWidget(self.page_edit)
-        tb.addWidget(self.page_total)
-        tb.addSeparator()
-        tb.addAction(self.a_zout)
+        pagerow = QWidget()
+        prl = QHBoxLayout(pagerow)
+        prl.setContentsMargins(0, 0, 0, 0)
+        prl.setSpacing(2)
+        prl.addWidget(self.page_edit)
+        prl.addWidget(self.page_total)
+        g.add_big(self.a_prev, "Prev")
+        g.add_big(self.a_next, "Next")
+        g.add_widget(pagerow)
+        g.add_small(self.a_first, "First")
+        g.add_small(self.a_last, "Last")
+
+        g = home.add_group("Zoom")
         self.zoom_box = QComboBox()
         self.zoom_box.setEditable(True)
-        self.zoom_box.setFixedWidth(92)
-        self.zoom_box.setInsertPolicy(QComboBox.InsertPolicy.NoInsert)
-        self.zoom_box.addItems(["Fit Width", "Fit Page", "Actual Size", "10%", "25%", "50%", "75%",
-                                "100%", "125%", "150%", "200%", "300%", "400%", "800%", "1600%", "3200%", "6400%"])
+        self.zoom_box.setFixedWidth(104)
+        self.zoom_box.addItems(["Fit Width", "Fit Page", "Actual Size", "10%", "25%",
+                                "50%", "75%", "100%", "125%", "150%", "200%", "300%",
+                                "400%", "800%", "1600%", "3200%", "6400%"])
         self.zoom_box.activated.connect(lambda i: self._zoom_text(self.zoom_box.itemText(i)))
-        self.zoom_box.lineEdit().returnPressed.connect(lambda: self._zoom_text(self.zoom_box.currentText()))
-        tb.addWidget(self.zoom_box)
-        tb.addAction(self.a_zin)
-        tb.addAction(self.a_fitwidth)
-        tb.addAction(self.a_fitpage)
-        tb.addSeparator()
-        tb.addAction(self.a_select)
-        tb.addAction(self.a_hand)
-        tb.addAction(self.a_zbox)
-        tb.addSeparator()
-        tb.addAction(self.a_rot_ccw)
-        tb.addAction(self.a_rot_cw)
-        tb.addSeparator()
-        tb.addAction(self.a_sidebar)
-        tb.addAction(self.a_present)
-        stretch1 = QWidget()
-        stretch1.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
-        tb.addWidget(stretch1)
+        self.zoom_box.lineEdit().returnPressed.connect(
+            lambda: self._zoom_text(self.zoom_box.currentText()))
+        g.add_big(self.a_fitpage, "Fit Page")
+        g.add_big(self.a_fitwidth, "Fit Width")
+        g.add_widget(self.zoom_box)
+        g.add_small(self.a_zin, "Zoom In")
+        g.add_small(self.a_zout, "Zoom Out")
+
+        g = home.add_group("Tools")
+        g.add_big(self.a_select, "Select")
+        g.add_big(self.a_hand, "Hand")
+        g.add_small(self.a_zbox, "Marquee")
+        g.add_small(self.a_rot_ccw, "Rotate Left")
+        g.add_small(self.a_rot_cw, "Rotate Right")
+
+        g = home.add_group("Find")
         self.search_edit = QLineEdit()
         self.search_edit.setPlaceholderText("Find in document")
-        self.search_edit.setFixedWidth(170)
+        self.search_edit.setFixedWidth(150)
         self.search_edit.setClearButtonEnabled(True)
         self.search_edit.returnPressed.connect(lambda: self.find(self.search_edit.text()))
-        tb.addWidget(self.search_edit)
-        go = QAction(icons.icon("search"), "Find", self)
-        go.setToolTip("Find (Enter)")
-        go.triggered.connect(lambda: self.find(self.search_edit.text()))
-        tb.addAction(go)
-        tb.addWidget(self._spacer(4))
+        g.add_big(self.a_find)
+        g.add_widget(self.search_edit)
+        home.finish()
 
-        # ---- second row: markup and page operations ----
-        self.addToolBarBreak()
-        tb = QToolBar("Markup and Pages")
-        tb.setMovable(False)
-        tb.setIconSize(QSize(24, 24))
-        tb.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonIconOnly)
-        self.addToolBar(tb)
-        # Markup section
-        tb.addAction(self.a_highlight)
-        tb.addAction(self.a_underline)
-        tb.addAction(self.a_strike)
-        tb.addSeparator()
-        tb.addAction(self.a_note)
-        tb.addAction(self.a_typewriter)
-        tb.addSeparator()
-        tb.addAction(self.a_pen)
-        tb.addAction(self.a_line)
-        tb.addAction(self.a_arrow)
-        tb.addAction(self.a_rect_shape)
-        tb.addAction(self.a_ellipse)
-        tb.addAction(self.a_cloud)
-        tb.addSeparator()
-        tb.addAction(self.a_stamp)
-        # colour picker
+
+        # ---------------- Markup ----------------
+        mk = self.ribbon.add_tab("markup", "Markup")
+
+        g = mk.add_group("Text")
+        g.add_big(self.a_highlight)
+        g.add_big(self.a_underline)
+        g.add_big(self.a_strike, "Strike")
+        g.add_big(self.a_typewriter, "Text Box")
+
+        g = mk.add_group("Draw")
+        g.add_big(self.a_pen)
+        g.add_big(self.a_line)
+        g.add_big(self.a_arrow)
+        g.add_big(self.a_rect_shape, "Rectangle")
+        g.add_big(self.a_ellipse)
+
+        g = mk.add_group("Colour")
         self.color_box = QComboBox()
-        self.color_box.setFixedWidth(84)
-        self.color_box.setToolTip("Markup colour")
-        for name in ("red", "yellow", "green", "blue", "orange", "pink", "black"):
+        self.color_box.setFixedWidth(104)
+        for cname, rgb in COLORS.items():
             pm = QPixmap(14, 14)
-            pm.fill(QColor(int(COLORS[name][0]*255), int(COLORS[name][1]*255), int(COLORS[name][2]*255)))
-            self.color_box.addItem(QIcon(pm), name.title(), name)
-        self.color_box.setCurrentText("Red")
+            pm.fill(QColor(int(rgb[0] * 255), int(rgb[1] * 255), int(rgb[2] * 255)))
+            self.color_box.addItem(QIcon(pm), cname.capitalize(), cname)
+        idx = self.color_box.findData(self.settings.get("default_color", "red"))
+        self.color_box.setCurrentIndex(max(0, idx))
         self.color_box.currentIndexChanged.connect(self._color_changed)
-        tb.addWidget(self.color_box)
-        # stamp picker
+        g.add_widget(self.color_box, "Colour")
+
+        g = mk.add_group("Comments")
+        g.add_big(self.a_note, "Comment")
+        g.add_big(self.a_undo)
+        g.add_big(self.a_redo)
+        g.add_small(self.a_delete_annot, "Delete")
+        g.add_small(self.a_save)
+        g.add_small(self.a_flatten, "Flatten")
+        mk.finish()
+
+        # ---------------- Pages ----------------
+        pg = self.ribbon.add_tab("pages", "Pages")
+
+        g = pg.add_group("Insert")
+        g.add_big(self.a_insert_after, "Insert After")
+        g.add_big(self.a_duplicate_page, "Duplicate")
+        g.add_small(self.a_insert_before, "Insert Before")
+
+        g = pg.add_group("Arrange")
+        g.add_big(self.a_rot_cw_page, "Rotate Right")
+        g.add_big(self.a_rot_ccw_page, "Rotate Left")
+        g.add_big(self.a_delete_page, "Delete Page")
+        g.add_small(self.a_reverse_order, "Reverse Order")
+
+        g = pg.add_group("Combine and split")
+        g.add_big(self.a_combine)
+        g.add_big(self.a_split)
+        g.add_big(self.a_extract, "Extract Pages")
+
+        g = pg.add_group("Export")
+        g.add_big(self.a_export_images, "As Images")
+        g.add_big(self.a_images_to_pdf, "From Images")
+        g.add_small(self.a_compress, "Compress")
+        pg.finish()
+
+        # ---------------- Review ----------------
+        rv = self.ribbon.add_tab("review", "Review")
+        g = rv.add_group("Compare")
+        g.add_big(self.a_compare, "Compare Revisions")
+        g = rv.add_group("Capture")
+        g.add_big(self.a_snapshot, "Snapshot")
+        g = rv.add_group("Scanned pages")
+        g.add_big(self.a_ocr, "Make Searchable")
+        rv.finish()
+
+        # ---------------- Sign and Stamp ----------------
+        sp = self.ribbon.add_tab("stamps", "Sign and Stamp")
+        g = sp.add_group("Signature")
+        g.add_big(self.a_signature, "Sign")
+        g.add_big(self.a_sig_manage, "Manage")
+        self.sig_size_box = QComboBox()
+        self.sig_size_box.setFixedWidth(96)
+        for label, pts in (("Small", 110.0), ("Medium", 160.0), ("Large", 230.0)):
+            self.sig_size_box.addItem(label, pts)
+        self.sig_size_box.setCurrentIndex(1)
+        g.add_widget(self.sig_size_box, "Size")
+        g = sp.add_group("Date")
+        g.add_big(self.a_date, "Date")
+        g = sp.add_group("Stamp")
+        g.add_big(self.a_stamp)
         self.stamp_box = QComboBox()
-        self.stamp_box.setFixedWidth(100)
-        self.stamp_box.setToolTip("Stamp type")
-        for name in STAMPS:
-            self.stamp_box.addItem(name)
+        self.stamp_box.setFixedWidth(126)
+        self.stamp_box.addItems(STAMPS)
+        i = self.stamp_box.findText(self.settings.get("default_stamp", "APPROVED"))
+        self.stamp_box.setCurrentIndex(max(0, i))
         self.stamp_box.currentIndexChanged.connect(self._stamp_changed)
-        tb.addWidget(self.stamp_box)
-        tb.addSeparator()
-        tb.addAction(self.a_save)
-        tb.addAction(self.a_undo)
-        tb.addAction(self.a_redo)
-        tb.addAction(self.a_delete_annot)
-        tb.addSeparator()
-        # Page operations section
-        tb.addAction(self.a_insert_after)
-        tb.addAction(self.a_duplicate_page)
-        tb.addAction(self.a_rot_cw_page)
-        tb.addAction(self.a_delete_page)
-        tb.addAction(self.a_extract)
-        tb.addSeparator()
-        tb.addAction(self.a_combine)
-        tb.addAction(self.a_split)
-        tb.addAction(self.a_export_images)
-        tb.addWidget(self._spacer(4))
-        stretch2 = QWidget()
-        stretch2.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
-        tb.addWidget(stretch2)
+        g.add_widget(self.stamp_box, "Type")
+        sp.finish()
+
+        # ---------------- View ----------------
+        vw = self.ribbon.add_tab("view", "View")
+        g = vw.add_group("Page layout")
+        g.add_big(self.a_single, "Single")
+        g.add_big(self.a_cont, "Continuous")
+        g.add_big(self.a_facing, "Two Page")
+        g.add_small(self.a_cover, "Cover First")
+        g = vw.add_group("Reading mode")
+        g.add_big(self.a_read_normal, "Normal")
+        g.add_big(self.a_read_night, "Night")
+        g.add_big(self.a_read_sepia, "Sepia")
+        g = vw.add_group("Show")
+        g.add_small(self.a_sidebar, "Panel")
+        g.add_small(self.a_forms, "Form Fields")
+        g.add_small(self.a_props, "Properties")
+        g.add_small(self.a_full, "Full Screen")
+        g.add_small(self.a_present, "Present")
+        g = vw.add_group("Bookmarks")
+        g.add_big(self.a_add_bookmark, "Add Bookmark")
+        g = vw.add_group("Settings")
+        g.add_big(self.a_prefs, "Preferences")
+        vw.finish()
+
+        self.ribbon.fit_height()
+        self.ribbon.show_tab("home")
+        holder = QWidget()
+        holder.setObjectName("RibbonHolder")
+        holder.setAutoFillBackground(True)
+        hl = QVBoxLayout(holder)
+        hl.setContentsMargins(0, 0, 0, 0)
+        hl.setSpacing(0)
+        hl.addWidget(self.ribbon)
+        tb = QToolBar("Ribbon")
+        tb.setObjectName("RibbonBar")
+        tb.setMovable(False)
+        tb.setFloatable(False)
+        tb.addWidget(holder)
+        tb.setContextMenuPolicy(Qt.ContextMenuPolicy.PreventContextMenu)
+        self.addToolBar(tb)
+        self.ribbon_bar = tb
 
     def _spacer(self, w):
         s = QWidget()
@@ -571,7 +717,26 @@ class MainWindow(QMainWindow):
     def _on_tool(self, name):
         v = self.view()
         if v is None: return
-        v.set_tool(name)
+        # Tapping the tool that is already active turns it off and goes back
+        # to the normal select tool, so there is always a way out.
+        if v.tool == name and name != "select":
+            v.set_tool("select")
+            self.a_select.setChecked(True)
+        else:
+            v.annot_color = self.color_box.currentData() or "red"
+            v.annot_stamp = self.stamp_box.currentText()
+            v.annot_width = float(self.settings.get("pen_width", 1.8))
+            v.date_format = self.settings.get("date_format", "%d-%m-%Y")
+            if name == "signature":
+                path = self._current_signature() or self._pick_signature()
+                if not path:
+                    self.a_select.setChecked(True)
+                    self._update_ui()
+                    return
+                v.sig_path = path
+                v.sig_width = float(self.sig_size_box.currentData() or 160.0)
+                v._sig_cache.pop(path, None)
+            v.set_tool(name)
         v.setFocus()
         self._update_ui()
 
@@ -699,6 +864,9 @@ class MainWindow(QMainWindow):
         self.st_msg.setText("Reversed page order")
 
     def _extract_dialog(self):
+        _c = self._ctx()
+        if _c:
+            _c.sync_markup()      # include markup that is not saved yet
         ctx = self._ctx()
         if not ctx: return
         dlg = dialogs.ExtractDialog(ctx, parent=self.window())
@@ -716,7 +884,7 @@ class MainWindow(QMainWindow):
         if each:
             d = QFileDialog.getExistingDirectory(self.window(), "Choose folder for extracted files")
             if not d: return
-            stem = os.path.splitext(ctx.name)[0]
+            stem = dlg.file_stem()
             n = 0
             for p in pages:
                 out = os.path.join(d, "%s_p%03d.pdf" % (stem, p + 1))
@@ -778,10 +946,16 @@ class MainWindow(QMainWindow):
                                 "No files could be combined (all were protected or invalid).")
 
     def _split_dialog(self):
+        _c = self._ctx()
+        if _c and (_c.annotations or _c.dirty):
+            _c.sync_markup()
+            _c.apply_working()    # these tools read the file on disk
         ctx = self._ctx()
         t = self.tab()
         if not (ctx and t): return
-        dlg = dialogs.SplitDialog(ctx.count, parent=self.window())
+        dlg = dialogs.SplitDialog(ctx.count,
+                                  default_stem=os.path.splitext(ctx.name)[0],
+                                  parent=self.window())
         if dlg.exec() != QDialog.DialogCode.Accepted:
             return
         out_dir = QFileDialog.getExistingDirectory(self.window(),
@@ -789,12 +963,16 @@ class MainWindow(QMainWindow):
         if not out_dir: return
         mode = dlg.mode()
         try:
+            pattern = dlg.naming_pattern()
             if mode == "chunk":
-                outputs = page_ops.split_pdf(ctx.working_path, out_dir, dlg.chunk())
+                outputs = page_ops.split_pdf(ctx.working_path, out_dir,
+                                             dlg.chunk(), naming=pattern)
             elif mode == "single":
-                outputs = page_ops.split_pdf(ctx.working_path, out_dir, 1)
+                outputs = page_ops.split_pdf(ctx.working_path, out_dir, 1,
+                                             naming=pattern)
             else:
-                outputs = page_ops.split_by_ranges(ctx.working_path, out_dir, dlg.ranges())
+                outputs = page_ops.split_by_ranges(ctx.working_path, out_dir,
+                                                   dlg.ranges(), naming=pattern)
         except Exception as e:
             QMessageBox.warning(self.window(), APP_NAME, "Could not split: %s" % e)
             return
@@ -855,6 +1033,369 @@ class MainWindow(QMainWindow):
             if ret == QMessageBox.StandardButton.Yes:
                 self.open_file(out)
 
+    # ======================================================================
+    # Phase 4 - compare, snapshot, OCR
+    # ======================================================================
+    def _compare_dialog(self):
+        ctx = self._ctx()
+        dlg = dialogs.CompareDialog(ctx.path if ctx else "", parent=self.window())
+        if dlg.exec() != QDialog.DialogCode.Accepted:
+            return
+        old_p, new_p = dlg.old_path(), dlg.new_path()
+        a, b = cmp_mod.quick_page_count_check(old_p, new_p)
+        if a and b and a != b:
+            ret = QMessageBox.question(
+                self.window(), APP_NAME,
+                "The two files have different page counts (%d and %d).\n\n"
+                "Pages are compared one to one, and pages that exist in only "
+                "one file are shown on their own.\n\nCarry on?" % (a, b),
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No)
+            if ret != QMessageBox.StandardButton.Yes:
+                return
+        default = os.path.splitext(new_p)[0] + "_compared.pdf"
+        out, _ = QFileDialog.getSaveFileName(self.window(), "Save comparison",
+                                              default, "PDF files (*.pdf)")
+        if not out:
+            return
+        if not out.lower().endswith(".pdf"):
+            out += ".pdf"
+        total = max(a, b) or 1
+        prog = QProgressDialog("Comparing revisions...", "Cancel", 0, total,
+                               self.window())
+        prog.setWindowModality(Qt.WindowModality.WindowModal)
+        prog.show()
+        cancelled = {"v": False}
+
+        def cb(i, n):
+            prog.setValue(i)
+            QApplication.processEvents()
+            if prog.wasCanceled():
+                cancelled["v"] = True
+
+        try:
+            res = cmp_mod.compare_documents(
+                old_p, new_p, out, dpi=dlg.selected_dpi(),
+                threshold=dlg.threshold(), progress_cb=cb,
+                only_changed=dlg.changed_only())
+        except Exception as e:
+            prog.close()
+            QMessageBox.warning(self.window(), APP_NAME,
+                                "Could not compare: %s" % e)
+            return
+        prog.close()
+        if cancelled["v"]:
+            self.st_msg.setText("Compare cancelled")
+            return
+        changed = res["changed_pages"]
+        if changed:
+            nums = ", ".join(str(n) for n in res["changed_page_numbers"][:18])
+            if len(res["changed_page_numbers"]) > 18:
+                nums += ", ..."
+            body = ("%d of %d pages changed.\n\nPages: %s\n\n"
+                    "Red is geometry only in the old revision, blue is only "
+                    "in the new one.\n\nOpen the comparison now?"
+                    % (changed, res["total_pages"], nums))
+        else:
+            body = ("No differences found across %d pages.\n\n"
+                    "Open the comparison now?" % res["total_pages"])
+        ret = QMessageBox.information(self.window(), APP_NAME, body,
+                                      QMessageBox.StandardButton.Yes
+                                      | QMessageBox.StandardButton.No)
+        if ret == QMessageBox.StandardButton.Yes:
+            self.open_file(out)
+
+    def _on_snapshot(self, img):
+        try:
+            w, h = img.width(), img.height()
+        except Exception:
+            w = h = 0
+        self.st_msg.setText("Copied %d x %d picture to the clipboard" % (w, h))
+
+    def _ocr_dialog(self):
+        _c = self._ctx()
+        if _c and (_c.annotations or _c.dirty):
+            _c.sync_markup()
+            _c.apply_working()    # these tools read the file on disk
+        ctx = self._ctx()
+        if not ctx:
+            return
+        if not ocr_mod.is_available():
+            QMessageBox.information(self.window(), APP_NAME,
+                                    ocr_mod.DOWNLOAD_NOTE)
+            return
+        try:
+            scans = [i for i in range(ctx.count)
+                     if ocr_mod.page_needs_ocr(ctx.doc, i)]
+        except Exception:
+            scans = []
+        dlg = dialogs.OcrDialog(ctx, ocr_mod.languages(), scans,
+                                parent=self.window())
+        if dlg.exec() != QDialog.DialogCode.Accepted:
+            return
+        pages = dlg.range_widget.selected_pages()
+        if pages is None:
+            QMessageBox.warning(self.window(), APP_NAME,
+                                "The page range is not valid.")
+            return
+        if not pages:
+            return
+        default = os.path.splitext(ctx.path)[0] + "_searchable.pdf"
+        out, _ = QFileDialog.getSaveFileName(self.window(), "Save searchable PDF",
+                                              default, "PDF files (*.pdf)")
+        if not out:
+            return
+        if not out.lower().endswith(".pdf"):
+            out += ".pdf"
+        prog = QProgressDialog("Reading pages with OCR...", "Cancel", 0,
+                               ctx.count, self.window())
+        prog.setWindowModality(Qt.WindowModality.WindowModal)
+        prog.show()
+
+        def cb(i, n):
+            prog.setValue(i)
+            QApplication.processEvents()
+
+        try:
+            res = ocr_mod.ocr_document(
+                ctx.working_path, out, pages=pages, dpi=dlg.selected_dpi(),
+                lang=dlg.selected_lang(), progress_cb=cb,
+                skip_text_pages=dlg.skip_pages_with_text())
+        except RuntimeError:
+            prog.close()
+            QMessageBox.information(self.window(), APP_NAME,
+                                    ocr_mod.DOWNLOAD_NOTE)
+            return
+        except Exception as e:
+            prog.close()
+            QMessageBox.warning(self.window(), APP_NAME,
+                                "OCR failed: %s" % e)
+            return
+        prog.close()
+        done = len(res["processed"])
+        parts = ["Read %d page%s." % (done, "s" if done != 1 else "")]
+        if res["skipped"]:
+            parts.append("%d already had text and were left alone."
+                         % len(res["skipped"]))
+        if res["failed"]:
+            parts.append("%d could not be read." % len(res["failed"]))
+        parts.append("\nOpen the searchable copy now?")
+        ret = QMessageBox.information(self.window(), APP_NAME,
+                                      "\n".join(parts),
+                                      QMessageBox.StandardButton.Yes
+                                      | QMessageBox.StandardButton.No)
+        if ret == QMessageBox.StandardButton.Yes:
+            self.open_file(out)
+
+    # ======================================================================
+    # Shortcuts and preferences
+    # ======================================================================
+    def _build_registry(self):
+        """Every command, by name, with the shortcut it shipped with."""
+        P = QKeySequence.SequenceFormat.PortableText
+        N = QKeySequence.SequenceFormat.NativeText
+        self.registry = {name: obj for name, obj in vars(self).items()
+                         if name.startswith("a_") and isinstance(obj, QAction)}
+        self.default_seqs = {n: list(a.shortcuts()) for n, a in self.registry.items()}
+        self.default_shortcuts = {n: a.shortcut().toString(P)
+                                  for n, a in self.registry.items()}
+        self.base_tips = {}
+        for n, a in self.registry.items():
+            tip, sc = a.toolTip(), a.shortcut().toString(N)
+            if sc and tip.endswith(" (%s)" % sc):
+                tip = tip[:-len(" (%s)" % sc)]
+            self.base_tips[n] = tip
+        self._apply_shortcuts()
+
+    def _apply_shortcuts(self):
+        N = QKeySequence.SequenceFormat.NativeText
+        over = self.settings.get("shortcuts", {}) or {}
+        for n, a in self.registry.items():
+            if n in over:
+                a.setShortcuts([QKeySequence(over[n])] if over[n] else [])
+            else:
+                a.setShortcuts(list(self.default_seqs[n]))
+            sc = a.shortcut().toString(N)
+            a.setToolTip(self.base_tips[n] + (" (%s)" % sc if sc else ""))
+
+    def _commands(self):
+        P = QKeySequence.SequenceFormat.PortableText
+        return [(n, prefs_mod.clean_name(a.text()), a.shortcut().toString(P),
+                 self.default_shortcuts[n])
+                for n, a in self.registry.items() if a.text()]
+
+    def _show_prefs(self, start_tab=0):
+        if isinstance(start_tab, bool) or not isinstance(start_tab, int):
+            start_tab = 0
+        cur = {k: self.settings.get(k) for k in prefs_mod.DEFAULTS}
+        dlg = prefs_mod.PreferencesDialog(cur, self._commands(), start_tab,
+                                          parent=self.window())
+        if dlg.exec() != QDialog.DialogCode.Accepted:
+            return
+        for k, val in dlg.values().items():
+            self.settings.set(k, val)
+        self.settings.set("shortcuts", dlg.shortcut_overrides())
+        self.settings.save()
+        self.apply_prefs()
+        self.st_msg.setText("Preferences saved")
+
+    def _doc_tabs(self):
+        return [self.tabs.widget(i) for i in range(self.tabs.count())
+                if isinstance(self.tabs.widget(i), DocTab)]
+
+    def apply_prefs(self):
+        """Push saved preferences into everything that is already open."""
+        self._apply_shortcuts()
+        panels_mod.set_thumb_size(self.settings.get("thumb_size", "medium"))
+        mode = self.settings.get("reading_mode", "normal")
+        {"night": self.a_read_night, "sepia": self.a_read_sepia}.get(
+            mode, self.a_read_normal).setChecked(True)
+        forms = bool(self.settings.get("show_forms", True))
+        self.a_forms.setChecked(forms)
+        i = self.color_box.findData(self.settings.get("default_color", "red"))
+        if i >= 0:
+            self.color_box.setCurrentIndex(i)
+        i = self.stamp_box.findText(self.settings.get("default_stamp", "APPROVED"))
+        if i >= 0:
+            self.stamp_box.setCurrentIndex(i)
+        for t in self._doc_tabs():
+            t.view.show_forms = forms
+            t.view.set_reading_mode(mode)
+            t.view.annot_width = float(self.settings.get("pen_width", 1.8))
+            t.view.date_format = self.settings.get("date_format", "%d-%m-%Y")
+            t.sidebar.thumbs.apply_size()
+        self._update_ui()
+
+    # ======================================================================
+    # Reading comfort
+    # ======================================================================
+    def _set_reading(self, mode):
+        self.settings.set("reading_mode", mode)
+        self.settings.save()
+        for t in self._doc_tabs():
+            t.view.set_reading_mode(mode)
+        self.st_msg.setText({"night": "Night mode on", "sepia": "Sepia mode on"}.get(
+            mode, "Normal page colours"))
+
+    def _toggle_cover(self):
+        on = self.a_cover.isChecked()
+        self.settings.set("cover_offset", on)
+        self.settings.save()
+        for t in self._doc_tabs():
+            t.view.set_cover_offset(on)
+        v = self.view()
+        if on and v is not None and v.mode != "facing":
+            self.a_facing.trigger()   # the option only shows in two-page view
+
+    def _add_bookmark(self):
+        t = self.tab()
+        if not t:
+            return
+        if t.sidebar.marks.add_current():
+            t.sidebar.show_bookmarks()
+            self.st_msg.setText("Bookmarked page %d" % (t.view.cur_page + 1))
+
+    # ======================================================================
+    # Workflow
+    # ======================================================================
+    def _show_in_folder(self):
+        ctx = self._ctx()
+        if not ctx:
+            return
+        path = os.path.normpath(ctx.path)
+        try:
+            if _sys.platform == "win32":
+                subprocess.Popen(["explorer", "/select,", path])
+            elif _sys.platform == "darwin":
+                subprocess.Popen(["open", "-R", path])
+            else:
+                QDesktopServices.openUrl(QUrl.fromLocalFile(os.path.dirname(path)))
+        except Exception as e:
+            QMessageBox.warning(self.window(), APP_NAME,
+                                "Could not open the folder: %s" % e)
+
+    def _save_copy(self):
+        ctx = self._ctx()
+        if not ctx:
+            return
+        start = os.path.splitext(ctx.path)[0] + " - copy.pdf"
+        path, _ = QFileDialog.getSaveFileName(self.window(), "Save a Copy", start,
+                                              "PDF files (*.pdf)")
+        if not path:
+            return
+        if not path.lower().endswith(".pdf"):
+            path += ".pdf"
+        if os.path.normcase(os.path.abspath(path)) == os.path.normcase(ctx.path):
+            QMessageBox.information(self.window(), APP_NAME,
+                                    "That is the file you have open. Choose a "
+                                    "different name for the copy, or use Save.")
+            return
+        try:
+            ctx.save_copy(path)
+            self.st_msg.setText("Copy saved as %s" % os.path.basename(path))
+        except Exception as e:
+            QMessageBox.warning(self.window(), APP_NAME,
+                                "Could not save the copy: %s" % e)
+
+    def _toggle_pin(self):
+        ctx = self._ctx()
+        if not ctx:
+            return
+        on = self.a_pin.isChecked()
+        self.settings.set_pinned(ctx.path, on)
+        self.settings.save()
+        self._refresh_recent()
+        self.st_msg.setText("Pinned to the recent list" if on else "Unpinned")
+
+    def _open_folder(self):
+        start = self.settings.get("last_dir", os.path.expanduser("~"))
+        d = QFileDialog.getExistingDirectory(self.window(),
+                                             "Open all PDFs in a folder", start)
+        if not d:
+            return
+        files = sorted(f for f in os.listdir(d) if f.lower().endswith(".pdf"))
+        if not files:
+            QMessageBox.information(self.window(), APP_NAME,
+                                    "There are no PDF files in that folder.")
+            return
+        if len(files) > 15:
+            ret = QMessageBox.question(
+                self.window(), APP_NAME,
+                "That folder holds %d PDF files. Open all of them?" % len(files),
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No)
+            if ret != QMessageBox.StandardButton.Yes:
+                return
+        for f in files:
+            self.open_file(os.path.join(d, f))
+
+    # ======================================================================
+    # Signatures
+    # ======================================================================
+    def _current_signature(self):
+        path = self.settings.get("signature_current")
+        if path and os.path.exists(path):
+            return path
+        saved = self.sig_store.paths()
+        return saved[-1] if saved else None
+
+    def _pick_signature(self):
+        """Open the signature window; return the one chosen, or None."""
+        dlg = SignatureDialog(self.sig_store, self._current_signature(),
+                              parent=self.window())
+        if dlg.exec() != QDialog.DialogCode.Accepted:
+            return None
+        path = dlg.selected_path()
+        if path:
+            self.settings.set("signature_current", path)
+            self.settings.save()
+        return path
+
+    def _manage_signatures(self, *_):
+        path = self._pick_signature()
+        v = self.view()
+        if path and v is not None and v.tool != "signature":
+            self._on_tool("signature")
+        return path
+
     def _toggle_forms(self):
         on = self.a_forms.isChecked()
         self.settings.set("show_forms", on)
@@ -865,6 +1406,9 @@ class MainWindow(QMainWindow):
                 t.view.viewport().update()
 
     def _export_images_dialog(self):
+        _c = self._ctx()
+        if _c:
+            _c.sync_markup()      # include markup that is not saved yet
         ctx = self._ctx()
         if not ctx: return
         dlg = dialogs.ExportImagesDialog(ctx, parent=self.window())
@@ -880,7 +1424,8 @@ class MainWindow(QMainWindow):
         if not out_dir: return
         try:
             outputs = page_ops.export_pages_as_images(
-                ctx, pages, out_dir, dpi=dlg.selected_dpi(), fmt=dlg.selected_format())
+                ctx, pages, out_dir, dpi=dlg.selected_dpi(),
+                fmt=dlg.selected_format(), stem=dlg.file_stem())
         except Exception as e:
             QMessageBox.warning(self.window(), APP_NAME, "Could not export: %s" % e)
             return
@@ -1004,13 +1549,21 @@ class MainWindow(QMainWindow):
             ctx.close()
             return
         ctx.pool = self.pool  # used by apply_working() after page edits
+        ctx.settings = self.settings
         tab = DocTab(ctx, self.pool)
         tab.set_sidebar(self.sidebar_on)
         self._wire(tab)
         st = state or self.settings.file_state(path)
-        if not st:
-            w, h = ctx.sizes[0]
-            st = {"fit": "page" if w > h else "width", "page": 0}
+        fit = self.settings.get("default_fit", "page")
+        fresh = not st
+        if fresh:
+            st = {"page": 0, "mode": self.settings.get("default_mode", "continuous")}
+        if fresh or (state is None and self.settings.get("always_default_zoom", False)):
+            st = dict(st)
+            if fit == "actual":
+                st["fit"], st["zoom"] = None, 1.0
+            else:
+                st["fit"] = fit if fit in ("page", "width") else "page"
         tab.view.pending_state = st
         if index is None:
             index = self.tabs.addTab(tab, icons.icon("app"), ctx.name)
@@ -1028,6 +1581,12 @@ class MainWindow(QMainWindow):
         v = tab.view
         v.context_actions = self.context_actions
         v.show_forms = self.settings.get("show_forms", True)
+        v.snapshotTaken.connect(self._on_snapshot)
+        v.set_reading_mode(self.settings.get("reading_mode", "normal"))
+        v.cover_offset = bool(self.settings.get("cover_offset", False))
+        v.annot_color = self.settings.get("default_color", "red")
+        v.annot_width = float(self.settings.get("pen_width", 1.8))
+        v.date_format = self.settings.get("date_format", "%d-%m-%Y")
         cur = lambda: self.tab() is tab
         v.pageChanged.connect(lambda _: cur() and self._update_ui())
         v.zoomChanged.connect(lambda _: cur() and self._update_ui())
@@ -1074,11 +1633,19 @@ class MainWindow(QMainWindow):
         self.open_file(path, index=i, state=st)
 
     def _refresh_recent(self):
-        rec = self.settings.recent()
+        pinned = self.settings.pinned()
+        pkeys = {os.path.normcase(p) for p in pinned}
+        rec = [p for p in self.settings.recent() if os.path.normcase(p) not in pkeys]
         self.recent_menu.clear()
+        for p in pinned:
+            a = self.recent_menu.addAction(icons.icon("pin"), p)
+            a.triggered.connect(lambda _=False, p=p: self.open_file(p))
+        if pinned:
+            self.recent_menu.addSeparator()
         for i, p in enumerate(rec):
             a = self.recent_menu.addAction("&%d  %s" % ((i + 1) % 10, p))
             a.triggered.connect(lambda _=False, p=p: self.open_file(p))
+        rec = pinned + rec
         if rec:
             self.recent_menu.addSeparator()
             self.recent_menu.addAction("Clear List", self._clear_recent)
@@ -1111,6 +1678,7 @@ class MainWindow(QMainWindow):
         self.a_copy.setEnabled(has and v.has_selection())
         self.a_back.setEnabled(has and v.can_back())
         self.a_fwd.setEnabled(has and v.can_forward())
+        self.a_pin.setChecked(bool(has and self.settings.is_pinned(v.ctx.path)))
         if has:
             self.a_undo.setEnabled(v.ctx.undo.can_undo())
             self.a_redo.setEnabled(v.ctx.undo.can_redo())
@@ -1139,7 +1707,12 @@ class MainWindow(QMainWindow):
         if not self.zoom_box.lineEdit().hasFocus():
             self.zoom_box.setEditText("%g%%" % round(v.zoom * 100, 1))
         {"single": self.a_single, "continuous": self.a_cont, "facing": self.a_facing}[v.mode].setChecked(True)
-        {"hand": self.a_hand, "select": self.a_select, "zoombox": self.a_zbox}[v.tool].setChecked(True)
+        act = {"hand": self.a_hand, "select": self.a_select,
+               "zoombox": self.a_zbox}.get(v.tool)
+        if act is None:
+            act = self.markup_tool_actions.get(v.tool)
+        if act is not None:
+            act.setChecked(True)
         self.st_page.setText("Page %d of %d" % (v.cur_page + 1, n))
         self.st_zoom.setText("%g%%" % round(v.zoom * 100, 1))
         w, h = v.ctx.sizes[v.cur_page]
@@ -1161,6 +1734,11 @@ class MainWindow(QMainWindow):
         if isinstance(term, str) and term.strip():
             t.show_search(term.strip())
         else:
+            # No term given: the Find button acts as a toggle.
+            if t.search.isVisible():
+                t.hide_search()
+                t.view.setFocus()
+                return
             sel = t.view.selected_text().strip()
             if sel and "\n" not in sel and len(sel) < 80:
                 t.show_search(sel)
@@ -1213,6 +1791,9 @@ class MainWindow(QMainWindow):
             v.go_to_page(n - 1)
 
     def print_doc(self):
+        _c = self._ctx()
+        if _c:
+            _c.sync_markup()      # include markup that is not saved yet
         t = self.tab()
         if not t:
             return
@@ -1312,59 +1893,27 @@ class MainWindow(QMainWindow):
         dlg.exec()
 
     def show_keys(self):
-        sections = [
-            ("File", [
-                ("Ctrl+O", "Open"), ("Ctrl+W", "Close document"),
-                ("F5", "Reload from disk"), ("Ctrl+S", "Save"),
-                ("Ctrl+Shift+S", "Save As"), ("Ctrl+P", "Print"),
-                ("Ctrl+D", "Document properties"),
-            ]),
-            ("Edit and find", [
-                ("Ctrl+Z / Ctrl+Y", "Undo / redo"),
-                ("Ctrl+C", "Copy selected text"), ("Ctrl+A", "Select all text"),
-                ("Ctrl+F", "Find"), ("F3 / Shift+F3", "Next / previous match"),
-                ("Delete", "Delete the selected markup"),
-            ]),
-            ("Markup tools", [
-                ("Ctrl+H", "Highlight selected text"),
-                ("Ctrl+U", "Underline selected text"),
-                ("Ctrl+Shift+K", "Strikethrough selected text"),
-                ("N", "Sticky note"), ("T", "Text box"), ("P", "Pen (freehand)"),
-                ("C", "Revision cloud"),
-                ("Enter / double-click", "Finish a cloud outline"),
-            ]),
-            ("Pages", [
-                ("Ctrl+Shift+I", "Insert blank page before current"),
-                ("Drag a thumbnail", "Move a page to a new position"),
-                ("Right-click a thumbnail", "Insert, rotate, duplicate, extract, delete"),
-                ("Delete (in Pages panel)", "Delete the selected pages"),
-                ("Ctrl+click thumbnails", "Select several pages at once"),
-            ]),
-            ("Zoom and layout", [
-                ("Ctrl + mouse wheel", "Zoom at the mouse"),
-                ("Ctrl+= / Ctrl+-", "Zoom in / out"), ("Ctrl+0", "Fit page"),
-                ("Ctrl+1", "Actual size"), ("Ctrl+2", "Fit width"),
-                ("Ctrl+4 / 5 / 6", "Single / continuous / two-page"),
-                ("Ctrl+Shift+= / -", "Rotate the view (does not change the file)"),
-                ("V / H / Z", "Select / hand / marquee zoom"),
-                ("Middle mouse drag", "Move the page with any tool"),
-            ]),
-            ("Navigation", [
-                ("Left / Right, Home / End", "Previous / next, first / last page"),
-                ("Ctrl+Shift+N", "Go to page"),
-                ("Alt+Left / Alt+Right", "Back / forward"),
-                ("F4", "Pages panel"), ("F11", "Full screen"),
-                ("Ctrl+L", "Presentation mode (Esc to leave)"),
-                ("Ctrl+Tab", "Next document"),
-            ]),
+        """List the shortcuts as they are now, including any the user changed."""
+        N = QKeySequence.SequenceFormat.NativeText
+        rows = sorted((prefs_mod.clean_name(act.text()), act.shortcut().toString(N))
+                      for act in self.registry.values()
+                      if act.text() and not act.shortcut().isEmpty())
+        mouse = [
+            ("Ctrl + mouse wheel", "Zoom at the mouse"),
+            ("Middle mouse drag", "Move the page with any tool"),
+            ("Click an active tool again", "Leave that tool"),
+            ("Double-click a markup", "Add or edit its comment"),
+            ("Drag a thumbnail", "Move a page to a new position"),
+            ("Ctrl + click thumbnails", "Select several pages"),
+            ("Right-click a thumbnail", "Insert, rotate, duplicate, extract, delete"),
         ]
-        parts = []
-        for title, rows in sections:
-            parts.append("<p style='margin:10px 0 2px 0'><b>%s</b></p>" % title)
-            parts.append("<table cellspacing=0 cellpadding=3>" + "".join(
-                "<tr><td><b>%s</b></td><td>&nbsp;&nbsp;%s</td></tr>" % r
-                for r in rows) + "</table>")
-        html = "".join(parts)
+        def table(pairs):
+            return "<table cellspacing=0 cellpadding=3>" + "".join(
+                "<tr><td><b>%s</b></td><td>&nbsp;&nbsp;%s</td></tr>" % pr
+                for pr in pairs) + "</table>"
+        html = ("<p style='margin:6px 0 2px 0'><b>Keyboard</b></p>"
+                + table([(sc, name) for name, sc in rows])
+                + "<p style='margin:12px 0 2px 0'><b>Mouse</b></p>" + table(mouse))
         dlg = QDialog(self.window())
         dlg.setWindowTitle("Keyboard Shortcuts")
         dlg.resize(460, 620)
@@ -1373,6 +1922,10 @@ class MainWindow(QMainWindow):
         tb.setHtml(html)
         lay.addWidget(tb)
         bb = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok)
+        change = bb.addButton("Change Shortcuts...",
+                              QDialogButtonBox.ButtonRole.ActionRole)
+        change.clicked.connect(dlg.accept)
+        change.clicked.connect(lambda: QTimer.singleShot(0, lambda: self._show_prefs(2)))
         bb.accepted.connect(dlg.accept)
         lay.addWidget(bb)
         dlg.exec()
@@ -1416,6 +1969,10 @@ class MainWindow(QMainWindow):
             top.toggle_fullscreen()
         self.settings.set("geometry", bytes(top.saveGeometry().toBase64()).decode())
         self.settings.set("maximized", bool(maxed))
+        session = [self.tabs.widget(i).ctx.path for i in range(self.tabs.count())
+                   if isinstance(self.tabs.widget(i), DocTab)]
+        self.settings.set("session", session)
+        self.settings.set("session_index", self.tabs.currentIndex())
         while self.tabs.count():
             self.close_tab(0)
         self.settings.save()

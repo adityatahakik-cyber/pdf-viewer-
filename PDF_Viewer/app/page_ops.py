@@ -201,11 +201,13 @@ def split_by_ranges(input_path, out_dir, ranges, naming="{stem}_part{i:02d}.pdf"
         src.close()
 
 
-def export_pages_as_images(ctx, page_numbers, out_dir, dpi=200, fmt="png"):
+def export_pages_as_images(ctx, page_numbers, out_dir, dpi=200, fmt="png",
+                           stem=None):
     """Render pages to images at a given DPI."""
     os.makedirs(out_dir, exist_ok=True)
     pages = [p for p in page_numbers if 0 <= p < ctx.count]
-    stem = os.path.splitext(os.path.basename(ctx.path))[0]
+    if not stem:
+        stem = os.path.splitext(os.path.basename(ctx.path))[0]
     zoom = dpi / 72.0
     m = fitz.Matrix(zoom, zoom)
     outputs = []

@@ -839,3 +839,203 @@ PAINTERS.update({
     "compress": d_compress, "images_to_pdf": d_images_to_pdf,
     "export_image": d_export_image, "form": d_form,
 })
+
+
+# ========================================================================
+# Phase 4 icons
+# ========================================================================
+def d_compare(p):
+    # two overlapping sheets, one red-edged one blue-edged
+    p.setPen(pen("#C8281E", 1.2))
+    p.setBrush(C("#FFFFFF"))
+    p.drawRect(QRectF(2.5, 4.5, 11, 15))
+    p.setPen(pen("#1446D2", 1.2))
+    p.setBrush(C("#FFFFFF"))
+    p.drawRect(QRectF(10.5, 4.5, 11, 15))
+    # overlap region shaded
+    p.setPen(Qt.PenStyle.NoPen)
+    p.setBrush(C("#C9C9C9"))
+    p.drawRect(QRectF(10.5, 4.5, 3, 15))
+    p.setPen(pen("#C8281E", 1.2))
+    p.drawLine(QPointF(5, 9), QPointF(9, 9))
+    p.drawLine(QPointF(5, 12), QPointF(9, 12))
+    p.setPen(pen("#1446D2", 1.2))
+    p.drawLine(QPointF(15, 11), QPointF(19, 11))
+    p.drawLine(QPointF(15, 14), QPointF(19, 14))
+
+
+def d_snapshot(p):
+    # dashed marquee with a small camera corner
+    p.setBrush(Qt.BrushStyle.NoBrush)
+    dash = pen("#1C3F6E", 1.3)
+    dash.setStyle(Qt.PenStyle.DashLine)
+    p.setPen(dash)
+    p.drawRect(QRectF(2.5, 4.5, 15, 12))
+    p.setPen(Qt.PenStyle.NoPen)
+    p.setBrush(C("#4A80C8"))
+    p.drawRect(QRectF(12, 12, 9, 7))
+    p.setBrush(C("#FFFFFF"))
+    p.drawEllipse(QRectF(15, 14, 3.2, 3.2))
+    p.setBrush(C("#2A5894"))
+    p.drawRect(QRectF(14.5, 10.6, 3, 1.6))
+
+
+def d_ocr(p):
+    _mini_page(p, 3, 2, 15, 19)
+    p.setPen(Qt.PenStyle.NoPen)
+    p.setBrush(C("#2F6FBF"))
+    font = p.font()
+    font.setPixelSize(8)
+    font.setBold(True)
+    p.setFont(font)
+    p.setPen(pen("#2F6FBF", 0))
+    p.drawText(QRectF(3, 5, 15, 9), int(Qt.AlignmentFlag.AlignCenter), "A")
+    p.setPen(pen("#5A5A5A", 0.9))
+    for y in (15.5, 18):
+        p.drawLine(QPointF(6, y), QPointF(15, y))
+    magnifier(p, cx=17, cy=17, r=4.2)
+
+
+def d_batch(p):
+    _mini_page(p, 2, 3, 9, 12, fill="#F6F6F0")
+    _mini_page(p, 6, 6, 9, 12, fill="#FAFAF4")
+    _mini_page(p, 10, 9, 9, 12)
+    p.setPen(pen("#2F8A2F", 1.6, Qt.PenCapStyle.RoundCap))
+    p.drawLine(QPointF(16, 17), QPointF(18.5, 19.5))
+    p.drawLine(QPointF(18.5, 19.5), QPointF(22.5, 14))
+
+
+PAINTERS.update({
+    "compare": d_compare, "snapshot": d_snapshot,
+    "ocr": d_ocr, "batch": d_batch,
+})
+
+
+# ========================================================================
+# Signatures, reading comfort, workflow, preferences
+# ========================================================================
+def d_signature(p):
+    p.setPen(pen("#12348E", 1.6, Qt.PenCapStyle.RoundCap))
+    p.setBrush(Qt.BrushStyle.NoBrush)
+    path = QPainterPath()
+    path.moveTo(3, 15)
+    path.cubicTo(6, 4, 9, 4, 8, 12)
+    path.cubicTo(7.5, 18, 12, 8, 13, 12)
+    path.cubicTo(13.6, 15, 16, 10, 17, 13)
+    path.cubicTo(18, 15, 20, 13, 21.5, 12)
+    p.drawPath(path)
+    p.setPen(pen("#6E6E6E", 1.0))
+    p.drawLine(QPointF(3, 19.5), QPointF(21, 19.5))
+
+
+def d_datestamp(p):
+    p.setPen(pen("#4A4A4A", 1.0))
+    p.setBrush(C("#FFFFFF"))
+    p.drawRoundedRect(QRectF(3.5, 5.5, 17, 15), 1.5, 1.5)
+    p.setPen(Qt.PenStyle.NoPen)
+    p.setBrush(C("#C8281E"))
+    p.drawRect(QRectF(4, 6, 16, 4.2))
+    p.setBrush(C("#4A4A4A"))
+    for x in (7.5, 15.5):
+        p.drawRect(QRectF(x, 3.2, 1.6, 4))
+    p.setBrush(C("#2A5894"))
+    for row in range(2):
+        for col in range(4):
+            p.drawRect(QRectF(6 + col * 3.4, 12.4 + row * 3.6, 2, 2))
+
+
+def d_prefs(p):
+    import math as _m
+    p.setPen(pen("#3F4A5A", 1.0))
+    p.setBrush(C("#9AA7BA"))
+    path = QPainterPath()
+    n = 8
+    for i in range(n * 2):
+        ang = _m.pi * i / n
+        r = 9.2 if i % 2 == 0 else 6.6
+        for da in (-0.13, 0.13):
+            x = 12 + r * _m.cos(ang + da)
+            y = 12 + r * _m.sin(ang + da)
+            if i == 0 and da < 0:
+                path.moveTo(x, y)
+            else:
+                path.lineTo(x, y)
+    path.closeSubpath()
+    p.drawPath(path)
+    p.setBrush(C("#F4F4F0"))
+    p.drawEllipse(QRectF(8.8, 8.8, 6.4, 6.4))
+
+
+def d_night(p):
+    p.setPen(Qt.PenStyle.NoPen)
+    p.setBrush(C("#20283A"))
+    p.drawRoundedRect(QRectF(3, 3, 18, 18), 3, 3)
+    moon = QPainterPath()
+    moon.addEllipse(QRectF(7, 6, 11, 11))
+    cut = QPainterPath()
+    cut.addEllipse(QRectF(10.6, 4.6, 10, 10))
+    p.setBrush(C("#F2E7A6"))
+    p.drawPath(moon.subtracted(cut))
+
+
+def d_sepia(p):
+    _mini_page(p, 5, 3, 14, 18, fill="#F1DFB6", border="#8A6A32")
+    p.setPen(pen("#8A6A32", 0.9))
+    for y in (9, 12, 15):
+        p.drawLine(QPointF(8, y), QPointF(16, y))
+
+
+def d_page_plain(p):
+    _mini_page(p, 5, 3, 14, 18)
+    p.setPen(pen("#5A5A5A", 0.9))
+    for y in (9, 12, 15):
+        p.drawLine(QPointF(8, y), QPointF(16, y))
+
+
+def d_cover(p):
+    _mini_page(p, 8, 3, 9, 8, fill="#DCE8FA", border="#2A5894", fold=0)
+    _mini_page(p, 3, 13, 8.5, 8, fold=0)
+    _mini_page(p, 12.5, 13, 8.5, 8, fold=0)
+
+
+def d_bookmark_add(p):
+    p.setPen(pen("#8E1C14", 1.0))
+    p.setBrush(C("#D8402F"))
+    p.drawPolygon(poly((5, 3), (15, 3), (15, 20), (10, 15.5), (5, 20)))
+    _plus(p, 19, 7, 3.0)
+
+
+def d_folder(p):
+    p.setPen(pen("#9A7A1E", 1.0))
+    p.setBrush(C("#F4D36A"))
+    p.drawPolygon(poly((3, 7), (9, 7), (11, 9), (21, 9), (21, 19), (3, 19)))
+    p.setBrush(C("#FBE596"))
+    p.drawPolygon(poly((3, 19), (5.5, 11.5), (22.5, 11.5), (21, 19)))
+
+
+def d_pin(p):
+    p.setPen(pen("#7A1410", 1.0))
+    p.setBrush(C("#D8402F"))
+    p.drawEllipse(QRectF(8.5, 3, 8, 8))
+    p.setBrush(C("#B9B9B9"))
+    p.setPen(pen("#5A5A5A", 1.0))
+    p.drawPolygon(poly((11.2, 11), (13.8, 11), (12.5, 21)))
+
+
+def d_save_copy(p):
+    for dx, dy, fill in ((0, 0, "#9DB4D8"), (5, 4, "#4A80C8")):
+        p.setPen(pen("#1C3F6E", 1.0))
+        p.setBrush(C(fill))
+        p.drawRoundedRect(QRectF(3 + dx, 3 + dy, 13, 13), 1.2, 1.2)
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(C("#FFFFFF"))
+        p.drawRect(QRectF(5.5 + dx, 4.5 + dy, 8, 4))
+        p.drawRect(QRectF(6.5 + dx, 11 + dy, 6, 4))
+
+
+PAINTERS.update({
+    "signature": d_signature, "datestamp": d_datestamp, "prefs": d_prefs,
+    "night": d_night, "sepia": d_sepia, "page_plain": d_page_plain,
+    "cover": d_cover, "bookmark_add": d_bookmark_add, "folder": d_folder,
+    "pin": d_pin, "save_copy": d_save_copy,
+})

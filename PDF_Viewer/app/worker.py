@@ -27,6 +27,20 @@ def view_matrix(rect, scale, rot):
     return m * fitz.Matrix(1, 0, 0, 1, -bb.x0, -bb.y0), bb.width, bb.height
 
 
+OWN_MARK = "PDF_Viewer"
+
+
+def is_own_annot(annot):
+    """True for markup this app wrote into the PDF."""
+    try:
+        info = annot.info or {}
+    except Exception:
+        return False
+    if (info.get("subject") or "").startswith(OWN_MARK):
+        return True
+    return (OWN_MARK + ":") in (info.get("content") or "")
+
+
 def _pix_result(pix):
     return {"w": pix.width, "h": pix.height, "stride": pix.stride,
             "data": bytes(pix.samples)}
@@ -82,7 +96,36 @@ class Engine:
             self.pages.move_to_end(key)
             return hit
         page = self._doc(job).load_page(pno)
-        hit = (page.get_displaylist(), page.rect)
+        # Markup made in this app is painted by the page view itself, so that
+        # it can be selected, edited and deleted. Leave it out of the rendered
+        # page or it would show twice, and deleting it would seem not to work.
+        own = []
+        if page.first_annot is not None:
+            own = [a for a in (page.annots() or []) if is_own_annot(a)]
+        if own and job["doc_id"] in self.external:
+            # This document belongs to the main window: hide, render, unhide.
+            hidden = []
+            for a in own:
+                try:
+                    flags = a.flags
+                    a.set_flags(flags | fitz.PDF_ANNOT_IS_HIDDEN)
+                    hidden.append((a, flags))
+                except Exception:
+                    pass
+            dl = page.get_displaylist()
+            for a, flags in hidden:
+                try:
+                    a.set_flags(flags)
+                except Exception:
+                    pass
+        else:
+            for a in own:          # our private copy: just drop them
+                try:
+                    page.delete_annot(a)
+                except Exception:
+                    pass
+            dl = page.get_displaylist()
+        hit = (dl, page.rect)
         self.pages[key] = hit
         while len(self.pages) > self.max_pages:
             self.pages.popitem(last=False)

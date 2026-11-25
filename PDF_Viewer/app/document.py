@@ -7,7 +7,8 @@ from collections import OrderedDict
 from PySide6.QtCore import QObject, Signal
 
 from .worker import fitz
-from .annotations import UndoStack, export_to_pdf
+from .annotations import (UndoStack, export_to_pdf, bake_signatures,
+                          import_from_pdf, TOOL_SIGNATURE)
 
 FILE_TYPES = {".pdf": "pdf", ".xps": "xps", ".oxps": "xps", ".epub": "epub",
               ".cbz": "cbz", ".fb2": "fb2", ".mobi": "mobi"}
@@ -60,6 +61,7 @@ class DocContext:
         self.working_path = self.path
         self._temp_path = None
         self.pool = None
+        self.settings = None
         self.bus = DocBus()
 
     @property
@@ -79,6 +81,26 @@ class DocContext:
         for i in range(self.count):
             r = self.doc.load_page(i).rect
             self.sizes.append((r.width, r.height))
+        # Pick up markup saved in an earlier session so it can be edited, and
+        # so the next save keeps it.
+        if self.filetype == "pdf" and not self.annotations:
+            try:
+                self.annotations = import_from_pdf(self.doc)
+            except Exception as e:
+                print("markup not read back:", e)
+
+    def sync_markup(self):
+        """Put the markup as it stands into the in-memory PDF (not onto disk).
+
+        Printing, exporting pictures, extracting pages and snapshots all read
+        the in-memory PDF, so this makes them include markup that has not
+        been saved yet.
+        """
+        try:
+            export_to_pdf(self.doc, [a for a in self.annotations
+                                     if a.get("kind") != TOOL_SIGNATURE])
+        except Exception as e:
+            print("markup sync failed:", e)
 
     def job(self, **kw):
         base = {"doc_id": self.doc_id, "path": self.working_path,
@@ -179,6 +201,14 @@ class DocContext:
         When flatten is True, bakes annotations permanently into the page so
         the recipient cannot edit them.
         """
+        sigs = [a for a in self.annotations if a.get("kind") == TOOL_SIGNATURE]
+        if sigs:
+            bake_signatures(self.doc, sigs)
+            # They are page content now. Keep the same list object (the views
+            # and the undo stack hold references to it).
+            self.annotations[:] = [a for a in self.annotations
+                                   if a.get("kind") != TOOL_SIGNATURE]
+            self.undo = UndoStack()
         export_to_pdf(self.doc, self.annotations)
         target = path or self.path
         if flatten:
@@ -200,6 +230,27 @@ class DocContext:
         else:
             self.doc.save(target, garbage=3, deflate=True)
         self.dirty = False
+        if sigs:
+            # the render workers must re-read the page with the signature in it
+            self.apply_working()
+            self.dirty = False
+
+    def save_copy(self, path):
+        """Write a copy with the current markup, leaving this document as is.
+
+        The open document keeps its unsaved state, so Save a Copy never
+        changes what Save will do afterwards.
+        """
+        clone = fitz.open(stream=self.doc.tobytes(), filetype="pdf")
+        try:
+            sigs = [a for a in self.annotations if a.get("kind") == TOOL_SIGNATURE]
+            rest = [a for a in self.annotations if a.get("kind") != TOOL_SIGNATURE]
+            if sigs:
+                bake_signatures(clone, sigs)
+            export_to_pdf(clone, rest)
+            clone.save(path, garbage=3, deflate=True)
+        finally:
+            clone.close()
 
     def close(self):
         try:

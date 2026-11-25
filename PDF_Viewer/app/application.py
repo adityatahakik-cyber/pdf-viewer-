@@ -69,6 +69,18 @@ def run(args):
         top.restoreGeometry(QByteArray.fromBase64(geo.encode()))
     else:
         top.resize(1200, 820)
+    # If the monitor this window was on has been unplugged, bring it back
+    # onto a screen that exists.
+    try:
+        from PySide6.QtGui import QGuiApplication
+        frame = top.frameGeometry()
+        if not any(sc.availableGeometry().intersects(frame)
+                   for sc in QGuiApplication.screens()):
+            area = QGuiApplication.primaryScreen().availableGeometry()
+            top.resize(min(1200, area.width()), min(820, area.height()))
+            top.move(area.left() + 40, area.top() + 40)
+    except Exception:
+        pass
     top.show()
     if settings.get("maximized"):
         if isinstance(top, XPShell):
@@ -78,6 +90,13 @@ def run(args):
     server = _start_server(win.open_files)
     for f in files:
         win.open_file(f)
+    if not files and settings.get("restore_session", True):
+        for path in settings.get("session", []) or []:
+            if os.path.exists(path):
+                win.open_file(path)
+        idx = settings.get("session_index", 0)
+        if isinstance(idx, int) and 0 <= idx < win.tabs.count():
+            win.tabs.setCurrentIndex(idx)
     rc = app.exec()
     server.close()
     return rc
