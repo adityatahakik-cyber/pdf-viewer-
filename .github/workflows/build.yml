@@ -188,7 +188,20 @@ jobs:
       - name: Package into a zip
         run: |
           cd dist
-          zip -qr PDF_Viewer_Mac.zip PDF_Viewer.app
+          # ditto is Apple's own archiver. Plain "zip" mangles .app bundles:
+          # it does not keep the symlinks and bundle metadata a bundle needs,
+          # so the copy that comes out the other side will not open.
+          ditto -c -k --sequesterRsrc --keepParent PDF_Viewer.app PDF_Viewer_Mac.zip
+          ls -lh PDF_Viewer_Mac.zip
+          # Prove the bundle survived the round trip before shipping it.
+          rm -rf _check && mkdir _check
+          ditto -x -k PDF_Viewer_Mac.zip _check
+          test -x "_check/PDF_Viewer.app/Contents/MacOS/PDF_Viewer" \
+            || { echo "the app inside the zip is not runnable"; exit 1; }
+          test -f "_check/PDF_Viewer.app/Contents/Info.plist" \
+            || { echo "Info.plist missing from the bundle"; exit 1; }
+          echo "bundle check passed"
+          rm -rf _check
 
       - name: Upload the macOS build
         uses: actions/upload-artifact@v5
