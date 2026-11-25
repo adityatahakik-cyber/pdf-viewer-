@@ -86,6 +86,7 @@ THE RIBBON
 Commands are grouped into tabs across the top, the way Excel does it:
 
   Home             open, save, print, undo, page navigation, zoom, tools, find
+                   (the menu bar has no Markup menu: the Markup tab is it)
   Markup           highlight, underline, strike, text box, pen, shapes, comment
   Pages            insert, duplicate, rotate, delete, combine, split, export
   Review           compare revisions, snapshot, make scans searchable
@@ -212,6 +213,27 @@ If the two files have different page counts, pages are still matched one to
 one and the extra pages are shown on their own, labelled.
 
 
+MAKING A PDF SMALLER
+--------------------
+Pages > Compress. Choose the file, then how hard to squeeze:
+
+  Tidy the file only      rebuilds the file and drops unused parts. Images
+                          are untouched, so a scan barely shrinks.
+  Halve the resolution    a 300 dpi scan becomes 150 dpi. Still fine to read
+                          on screen and print at A4. Use this most of the time.
+  Quarter the resolution  a 300 dpi scan becomes 75 dpi. Much smaller, but
+                          small text and thin lines soften.
+
+Your original is never changed; the smaller copy is saved separately. When it
+finishes you are told the size before and after and exactly what was done, for
+example "images 300 dpi to 150 dpi". If a file cannot be made smaller it says
+so rather than reporting a saving that did not happen.
+
+Most of the size in a scanned drawing is its images, which is why the
+resolution settings matter and tidying alone does little. A PDF exported from
+CAD has almost no image data, so expect little change from any setting.
+
+
 OCR FOR SCANNED DRAWINGS
 ------------------------
 Review > Make Scanned Pages Searchable adds an invisible text layer so you
@@ -269,20 +291,19 @@ macOS
   the app is not signed by Apple, double-clicking gives a dead end instead of
   an Open button.
 
-  If macOS says the app "is damaged and can't be opened", that is Gatekeeper
-  reacting to the download rather than anything actually being wrong. Open
-  Terminal and run:
+  If macOS says the app "is damaged and can't be opened", or that Apple
+  "could not verify" it, that is Gatekeeper reacting to the download rather
+  than anything being wrong. Either open System Settings > Privacy & Security
+  and press "Open Anyway", or run this in Terminal:
 
       xattr -cr /Applications/PDF_Viewer.app
 
   then open it normally. Signing the app so none of this is needed requires a
   paid Apple Developer account.
 
-If the menus and buttons look too small or too large, change the text size
-under View > Preferences > Appearance. The starting size follows whatever is
-normal for the operating system, which differs between Windows and macOS.
-The change takes effect the next time PDF_Viewer starts.
-
+  To make PDF_Viewer the default for PDFs: right-click any PDF in Finder,
+  choose Get Info, set "Open with" to PDF_Viewer, then press "Change All".
+  The app has to have been opened once before macOS lists it.
 
 Settings are stored per user:
   Windows   %APPDATA%\PDF_Viewer

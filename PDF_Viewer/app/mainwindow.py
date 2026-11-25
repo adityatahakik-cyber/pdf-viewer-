@@ -444,14 +444,15 @@ class MainWindow(QMainWindow):
                   self.a_delete_annot, None, self.a_find, self.a_find_next, self.a_find_prev,
                   None, self.a_prefs):
             m.addSeparator() if a is None else m.addAction(a)
-        m = mb.addMenu("&Markup")
-        for a in (self.a_highlight, self.a_underline, self.a_strike, None,
-                  self.a_typewriter, None,
-                  self.a_pen, self.a_line, self.a_arrow, None,
-                  self.a_rect_shape, self.a_ellipse, None,
-                  self.a_stamp, None, self.a_note, None,
-                  self.a_signature, self.a_sig_manage, self.a_date):
-            m.addSeparator() if a is None else m.addAction(a)
+        # No Markup menu: the Markup ribbon tab holds the same commands, and
+        # two routes with the same name in the same place is clutter. The
+        # actions still live on the window, so their shortcuts keep working.
+        for a in (self.a_highlight, self.a_underline, self.a_strike,
+                  self.a_typewriter, self.a_pen, self.a_line, self.a_arrow,
+                  self.a_rect_shape, self.a_ellipse, self.a_stamp,
+                  self.a_note, self.a_signature, self.a_sig_manage,
+                  self.a_date):
+            self.addAction(a)
         m = mb.addMenu("&Document")
         for a in (self.a_insert_before, self.a_insert_after,
                   self.a_duplicate_page, None,
@@ -693,6 +694,14 @@ class MainWindow(QMainWindow):
         g.add_big(self.a_prefs, "Preferences")
         vw.finish()
 
+        # The ribbon tabs are what you reach for constantly, so they carry the
+        # larger text; the menu bar is the occasional route and sits a step
+        # smaller.
+        base = self.font().pointSizeF()
+        self.ribbon.set_tab_text_size(base * 1.18)
+        f = self.menuBar().font()
+        f.setPointSizeF(max(6.5, base * 0.9))
+        self.menuBar().setFont(f)
         self.ribbon.fit_height()
         self.ribbon.show_tab("home")
         self.ribbon.collapsedChanged.connect(
@@ -1045,27 +1054,71 @@ class MainWindow(QMainWindow):
                                  out_dir))
 
     def _compress_dialog(self):
-        path, _ = QFileDialog.getOpenFileName(self.window(), "Choose PDF to compress",
-                                                self._ctx().path if self._ctx() else "",
-                                                "PDF files (*.pdf)")
-        if not path: return
-        default = os.path.splitext(path)[0] + "_compressed.pdf"
+        ctx = self._ctx()
+        start = ctx.path if ctx else ""
+        size = 0
+        if start:
+            try:
+                size = os.path.getsize(start)
+            except OSError:
+                size = 0
+        dlg = dialogs.CompressDialog(start, size, parent=self.window())
+        if dlg.exec() != QDialog.DialogCode.Accepted:
+            return
+        src, level = dlg.source(), dlg.level()
+        default = os.path.splitext(src)[0] + "_compressed.pdf"
         out, _ = QFileDialog.getSaveFileName(self.window(), "Save compressed PDF",
                                               default, "PDF files (*.pdf)")
-        if not out: return
-        if not out.lower().endswith(".pdf"): out += ".pdf"
-        try:
-            orig_size = os.path.getsize(path)
-            new_size = page_ops.compress_pdf(path, out)
-            saved = orig_size - new_size
-            pct = (saved / orig_size * 100.0) if orig_size else 0
+        if not out:
+            return
+        if not out.lower().endswith(".pdf"):
+            out += ".pdf"
+        if os.path.normcase(os.path.abspath(out)) == os.path.normcase(os.path.abspath(src)):
             QMessageBox.information(self.window(), APP_NAME,
-                                    "Compressed:\n\nBefore: %s\nAfter: %s\nSaved: %s (%.1f%%)" %
-                                    (dialogs.pretty_bytes(orig_size),
-                                     dialogs.pretty_bytes(new_size),
-                                     dialogs.pretty_bytes(max(0, saved)), pct))
+                                    "Choose a different name for the compressed "
+                                    "copy, so your original is kept.")
+            return
+        prog = QProgressDialog("Compressing...", None, 0, 4, self.window())
+        prog.setWindowModality(Qt.WindowModality.WindowModal)
+        prog.setMinimumDuration(0)
+        prog.show()
+
+        def cb(i, n, what):
+            prog.setLabelText(what + "...")
+            prog.setValue(i)
+            QApplication.processEvents()
+
+        try:
+            orig_size = os.path.getsize(src)
+            new_size, detail = page_ops.compress_pdf(src, out, level=level,
+                                                     progress_cb=cb)
         except Exception as e:
-            QMessageBox.warning(self.window(), APP_NAME, "Could not compress: %s" % e)
+            prog.close()
+            QMessageBox.warning(self.window(), APP_NAME,
+                                "Could not compress: %s" % e)
+            return
+        prog.close()
+        saved = orig_size - new_size
+        pct = (saved / orig_size * 100.0) if orig_size else 0.0
+        if saved <= 0:
+            body = ("This file is already about as small as it goes at this "
+                    "setting.\n\nBefore: %s\nAfter: %s\n\nTry a stronger "
+                    "setting if you need it smaller."
+                    % (dialogs.pretty_bytes(orig_size),
+                       dialogs.pretty_bytes(new_size)))
+            QMessageBox.information(self.window(), APP_NAME, body)
+            return
+        body = ("Before: %s\nAfter: %s\nSaved: %s (%.1f%%)\n\nWhat was done: %s"
+                % (dialogs.pretty_bytes(orig_size),
+                   dialogs.pretty_bytes(new_size),
+                   dialogs.pretty_bytes(saved), pct, detail))
+        self.st_msg.setText("Compressed to %s, %.0f%% smaller"
+                            % (dialogs.pretty_bytes(new_size), pct))
+        if dlg.open_after():
+            QMessageBox.information(self.window(), APP_NAME, body)
+            self.open_file(out)
+        else:
+            QMessageBox.information(self.window(), APP_NAME, body)
 
     def _images_to_pdf_dialog(self):
         dlg = dialogs.ImagesToPdfDialog(parent=self.window())

@@ -705,3 +705,112 @@ class OcrDialog(QDialog):
 
     def skip_pages_with_text(self):
         return self.skip_text.isChecked()
+
+
+# ---------------------------------------------------------------------------
+# Compress dialog
+# ---------------------------------------------------------------------------
+class CompressDialog(QDialog):
+    LEVELS = [
+        ("Tidy the file only - images untouched", "lossless",
+         "Rebuilds the file and drops anything unused. Safe for drawings you "
+         "will print or measure from. A scan will barely shrink, because the "
+         "size is in its images."),
+        ("Halve the image resolution", "half",
+         "A 300 dpi scan becomes 150 dpi. Normally still fine to read on "
+         "screen and to print at A4. This is the one to use most of the time."),
+        ("Quarter the image resolution", "quarter",
+         "A 300 dpi scan becomes 75 dpi. Much smaller, but small text and "
+         "thin linework in scans will soften. Check the result before sending "
+         "it on."),
+    ]
+
+    def __init__(self, path="", size=0, parent=None):
+        super().__init__(parent)
+        self.setWindowTitle("Compress PDF")
+        self.setMinimumWidth(520)
+        lay = QVBoxLayout(self)
+
+        box = QGroupBox("File")
+        gl = QGridLayout(box)
+        gl.addWidget(QLabel("PDF to compress:"), 0, 0)
+        self.path_edit = QLineEdit(path)
+        gl.addWidget(self.path_edit, 0, 1)
+        b = QPushButton("Browse...")
+        b.clicked.connect(self._pick)
+        gl.addWidget(b, 0, 2)
+        self.size_lbl = QLabel(pretty_bytes(size) if size else "")
+        self.size_lbl.setStyleSheet("color:#555;")
+        gl.addWidget(self.size_lbl, 1, 1)
+        gl.setColumnStretch(1, 1)
+        lay.addWidget(box)
+
+        box = QGroupBox("How much to compress")
+        vl = QVBoxLayout(box)
+        # Built before the radio buttons: ticking one fires the handler, which
+        # writes into this label.
+        self.note = QLabel("")
+        self.note.setWordWrap(True)
+        self.note.setStyleSheet("color:#555; padding:2px 18px;")
+        self.buttons = []
+        for i, (label, key, _) in enumerate(self.LEVELS):
+            rb = QRadioButton(label)
+            rb.setProperty("level", key)
+            rb.toggled.connect(self._level_changed)
+            vl.addWidget(rb)
+            self.buttons.append(rb)
+        vl.addWidget(self.note)
+        self.buttons[1].setChecked(True)      # halve: the sensible default
+        lay.addWidget(box)
+
+        self.keep = QCheckBox("Open the compressed file when it is done")
+        self.keep.setChecked(True)
+        lay.addWidget(self.keep)
+
+        warn = QLabel("Your original file is never changed. The compressed "
+                      "copy is saved separately.")
+        warn.setWordWrap(True)
+        warn.setStyleSheet("color:#555;")
+        lay.addWidget(warn)
+
+        bb = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok
+                              | QDialogButtonBox.StandardButton.Cancel)
+        bb.button(QDialogButtonBox.StandardButton.Ok).setText("Compress...")
+        bb.accepted.connect(self._maybe_accept)
+        bb.rejected.connect(self.reject)
+        lay.addWidget(bb)
+        self._level_changed()
+
+    def _pick(self):
+        path, _ = QFileDialog.getOpenFileName(self, "Choose PDF to compress", "",
+                                               "PDF files (*.pdf)")
+        if path:
+            self.path_edit.setText(path)
+            try:
+                self.size_lbl.setText(pretty_bytes(os.path.getsize(path)))
+            except OSError:
+                self.size_lbl.setText("")
+
+    def _level_changed(self, *_):
+        for rb, (_, _, hint) in zip(self.buttons, self.LEVELS):
+            if rb.isChecked():
+                self.note.setText(hint)
+                return
+
+    def _maybe_accept(self):
+        if not os.path.exists(self.path_edit.text()):
+            QMessageBox.warning(self, "Compress PDF", "Choose a PDF file first.")
+            return
+        self.accept()
+
+    def source(self):
+        return self.path_edit.text()
+
+    def level(self):
+        for rb in self.buttons:
+            if rb.isChecked():
+                return rb.property("level")
+        return "half"
+
+    def open_after(self):
+        return self.keep.isChecked()

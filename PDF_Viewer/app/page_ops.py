@@ -360,42 +360,104 @@ def _image_pt_rect(path):
             return fitz.Rect(0, 0, 595, 842)
 
 
-def compress_pdf(input_path, out_path):
-    """Save a compressed copy. Rebuilds the XREF table and deflates streams.
+# How hard to squeeze. Image downsampling is what actually shrinks a scanned
+# drawing; deflating streams alone barely touches one.
+# MuPDF halves an image's resolution, and only while the result stays above
+# the target. So a 300 dpi scan becomes 150 or 75 dpi - never 200. The levels
+# below are the ones that actually produce a different result.
+COMPRESS_LEVELS = {
+    # name: (threshold dpi, target dpi, jpeg quality, shrink fonts)
+    "lossless": (None, None, None, True),
+    "half":     (200, 100, 78, True),     # 300 dpi -> 150, 600 -> 150
+    "quarter":  (150, 72, 60, True),      # 300 dpi -> 75
+}
 
-    Tries progressively simpler option sets, because some MuPDF builds reject
-    certain combinations (e.g. linearisation was dropped in newer releases).
+
+def _image_dpi(doc, limit=6):
+    """Roughly how many dots per inch the biggest page images carry."""
+    best = 0
+    for pno in range(min(limit, doc.page_count)):
+        try:
+            page = doc.load_page(pno)
+            w_in = page.rect.width / 72.0
+            if w_in <= 0:
+                continue
+            for img in page.get_images():
+                info = doc.extract_image(img[0])
+                if info and info.get("width"):
+                    best = max(best, int(round(info["width"] / w_in)))
+        except Exception:
+            continue
+    return best
+
+
+def compress_pdf(input_path, out_path, level="half", progress_cb=None):
+    """Save a smaller copy of a PDF.
+
+    Returns (new_size, detail) where detail says what was actually done, so
+    the caller can tell the user whether images were re-encoded or only the
+    file structure was tidied.
     """
-    attempts = [
-        dict(garbage=4, deflate=True, deflate_images=True, deflate_fonts=True,
-             clean=True),
-        dict(garbage=4, deflate=True, deflate_images=True, deflate_fonts=True),
-        dict(garbage=3, deflate=True),
-        dict(garbage=1, deflate=True),
-    ]
-    d = fitz.open(input_path)
+    threshold, dpi, quality, shrink_fonts = COMPRESS_LEVELS.get(
+        level, COMPRESS_LEVELS["half"])
+    doc = fitz.open(input_path)
+    detail = []
     try:
+        if progress_cb:
+            progress_cb(1, 4, "Checking the file")
+        if dpi is not None:
+            if progress_cb:
+                progress_cb(2, 4, "Re-encoding images")
+            try:
+                # Only images above the target resolution are touched, so a
+                # drawing that is already small is left alone.
+                before = _image_dpi(doc)
+                doc.rewrite_images(dpi_threshold=int(threshold),
+                                   dpi_target=int(dpi),
+                                   quality=int(quality),
+                                   lossy=True, lossless=True,
+                                   color=True, gray=True, bitonal=False)
+                after = _image_dpi(doc)
+                if after and before and after < before:
+                    detail.append("images %d dpi to %d dpi" % (before, after))
+                elif before:
+                    detail.append("images left at %d dpi, already low enough"
+                                  % before)
+            except Exception as e:
+                # Not fatal: fall back to structure-only compression and say so
+                # rather than reporting a saving that did not happen.
+                print("image re-encoding unavailable:", e)
+                detail.append("images left as they were (%s)" % e)
+        if shrink_fonts:
+            if progress_cb:
+                progress_cb(3, 4, "Shrinking fonts")
+            try:
+                dropped = doc.subset_fonts(verbose=False)
+                if dropped:
+                    detail.append("fonts subset")
+            except Exception as e:
+                print("font subsetting unavailable:", e)
+        if progress_cb:
+            progress_cb(4, 4, "Writing the file")
+        attempts = [
+            dict(garbage=4, deflate=True, deflate_images=True,
+                 deflate_fonts=True, clean=True),
+            dict(garbage=4, deflate=True, deflate_images=True,
+                 deflate_fonts=True),
+            dict(garbage=3, deflate=True),
+            dict(garbage=1, deflate=True),
+        ]
         last = None
         for opts in attempts:
             try:
-                d.save(out_path, **opts)
-                return os.path.getsize(out_path)
+                doc.save(out_path, **opts)
+                detail.append("structure rebuilt")
+                return os.path.getsize(out_path), "; ".join(detail)
             except Exception as e:
                 last = e
-                continue
-        raise last if last else RuntimeError("could not save")
+        raise RuntimeError("could not write the compressed file: %s" % last)
     finally:
-        d.close()
-
-
-# ============================================================================
-# forms
-# ============================================================================
-def has_form(ctx):
-    try:
-        return bool(ctx.doc.is_form_pdf)
-    except Exception:
-        return False
+        doc.close()
 
 
 def list_widgets(ctx, pno):

@@ -532,28 +532,35 @@ def d_stamp(p):
     p.drawRoundedRect(QRectF(3, 19, 18, 3.5), 1, 1)
 
 
-def d_undo(p):
-    p.setPen(pen("#1C58CF", 2.2))
+def _curved_arrow(p, mirror=False):
+    """A flat arc with a head on the end it points to.
+
+    Undo points back to the left, redo forward to the right, and the two are
+    mirror images so the pair reads at a glance.
+    """
+    p.save()
+    if mirror:
+        p.translate(24, 0)
+        p.scale(-1, 1)
+    p.setPen(pen("#1C58CF", 2.3, Qt.PenCapStyle.RoundCap))
     p.setBrush(Qt.BrushStyle.NoBrush)
     path = QPainterPath()
-    path.arcMoveTo(QRectF(3, 4, 18, 18), 150)
-    path.arcTo(QRectF(3, 4, 18, 18), 150, -200)
+    # from the right-hand side, over the top, round to the left
+    path.moveTo(20.5, 17.5)
+    path.cubicTo(20.5, 9.0, 15.0, 6.2, 9.2, 6.2)
     p.drawPath(path)
+    p.setPen(Qt.PenStyle.NoPen)
     p.setBrush(C("#1C58CF"))
-    p.setPen(pen("#1C58CF", 1))
-    p.drawPolygon(poly((2.5, 10), (8, 5), (8, 12)))
+    p.drawPolygon(poly((4.0, 6.2), (10.6, 2.4), (10.6, 10.0)))
+    p.restore()
+
+
+def d_undo(p):
+    _curved_arrow(p, mirror=False)
 
 
 def d_redo(p):
-    p.setPen(pen("#1C58CF", 2.2))
-    p.setBrush(Qt.BrushStyle.NoBrush)
-    path = QPainterPath()
-    path.arcMoveTo(QRectF(3, 4, 18, 18), 30)
-    path.arcTo(QRectF(3, 4, 18, 18), 30, 200)
-    p.drawPath(path)
-    p.setBrush(C("#1C58CF"))
-    p.setPen(pen("#1C58CF", 1))
-    p.drawPolygon(poly((21.5, 10), (16, 5), (16, 12)))
+    _curved_arrow(p, mirror=True)
 
 
 def d_save(p):

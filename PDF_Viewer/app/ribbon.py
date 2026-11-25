@@ -244,6 +244,16 @@ class Ribbon(QTabWidget):
             return
         super().mouseDoubleClickEvent(e)
 
+    def set_tab_text_size(self, pt):
+        """Set the tab-name text size.
+
+        A styled QTabBar takes its font from the stylesheet, so setFont on the
+        tab bar is ignored; the size has to go into the rule itself.
+        """
+        self._tab_pt = round(float(pt), 2)
+        self.setStyleSheet(RIBBON_QSS + (
+            "\n#Ribbon > QTabBar::tab { font-size: %.2fpt; }" % self._tab_pt))
+
     def fit_height(self):
         """Fix the height so a scroll bar never squeezes the buttons.
 
