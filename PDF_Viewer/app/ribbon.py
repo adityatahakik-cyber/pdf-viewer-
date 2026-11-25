@@ -10,7 +10,7 @@ from PySide6.QtWidgets import (QWidget, QFrame, QVBoxLayout, QHBoxLayout,
                                QTabWidget, QComboBox, QLineEdit, QButtonGroup,
                                QScrollArea)
 
-BIG_ICON = QSize(26, 26)
+BIG_ICON = QSize(22, 22)
 SMALL_ICON = QSize(16, 16)
 
 
@@ -39,6 +39,10 @@ class RibbonButton(QToolButton):
             self.setIconSize(SMALL_ICON)
             self.setSizePolicy(QSizePolicy.Policy.Preferred,
                                QSizePolicy.Policy.Fixed)
+            # Three of these stacked set the height of the whole ribbon, so
+            # keep each one to its text plus a hair, not the default padding.
+            line = self.fontMetrics().height()
+            self.setFixedHeight(max(SMALL_ICON.height() + 2, line + 5))
         self._label = text
         self.setText(text)
         # keep the full wording in the tooltip
@@ -88,7 +92,7 @@ class RibbonGroup(QFrame):
         super().__init__(parent)
         self.setObjectName("RibbonGroup")
         outer = QVBoxLayout(self)
-        outer.setContentsMargins(3, 1, 3, 0)
+        outer.setContentsMargins(3, 0, 3, 0)
         outer.setSpacing(0)
         self.body = QWidget()
         self.grid = QGridLayout(self.body)
@@ -160,7 +164,7 @@ class RibbonTab(QWidget):
         super().__init__(parent)
         self.setObjectName("RibbonTab")
         self.row = QHBoxLayout(self)
-        self.row.setContentsMargins(3, 1, 3, 1)
+        self.row.setContentsMargins(3, 0, 3, 0)
         self.row.setSpacing(2)
         self._stretch_added = False
 
@@ -266,7 +270,7 @@ class Ribbon(QTabWidget):
         for area in self._areas.values():
             bar = max(bar, area.horizontalScrollBar().sizeHint().height())
         for area in self._areas.values():
-            area.setFixedHeight(h + bar + 4)
+            area.setFixedHeight(h + bar + 2)
 
 
 # ---------------------------------------------------------------------
@@ -295,7 +299,7 @@ RIBBON_QSS = """
 #RibbonTab { background: transparent; }
 QScrollArea#RibbonScroll { background: transparent; border: none; }
 QScrollArea#RibbonScroll > QWidget { background: transparent; }
-#RibbonScroll QScrollBar:horizontal { height: 9px; background: #ECE9D8; border: none; }
+#RibbonScroll QScrollBar:horizontal { height: 7px; background: #ECE9D8; border: none; }
 #RibbonScroll QScrollBar::handle:horizontal { background: #A9B6C8; border-radius: 3px;
     min-width: 30px; }
 #RibbonScroll QScrollBar::add-line:horizontal, #RibbonScroll QScrollBar::sub-line:horizontal {
@@ -303,12 +307,12 @@ QScrollArea#RibbonScroll > QWidget { background: transparent; }
 #RibbonGroup { background: transparent;
     border-left: 1px solid #D6D3C2; border-right: 1px solid #D6D3C2;
     border-radius: 2px; }
-#RibbonGroupTitle { color: #5A6472; padding: 0px;
-    margin: 0px; background: transparent; }
+#RibbonGroupTitle { color: #5A6472; padding: 0px; margin: 0px;
+    background: transparent; }
 #RibbonFieldLabel { color: #1B3A68; background: transparent; }
 #RibbonGroup QLabel { color: #1B3A68; background: transparent; }
 #RibbonGroup QToolButton { border: 1px solid transparent; border-radius: 3px;
-    padding: 1px 3px; color: #0A2A55; background: transparent; }
+    padding: 0px 3px; color: #0A2A55; background: transparent; }
 #RibbonGroup QToolButton:hover { border-color: #F8B636;
     background: qlineargradient(x1:0,y1:0,x2:0,y2:1,
         stop:0 #FFF3D0, stop:1 #FFE08A); color: #0A2A55; }
