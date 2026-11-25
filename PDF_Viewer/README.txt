@@ -168,6 +168,10 @@ File > Create / Combine and File > Export hold the multi-file tools.
 
 IMPORTANT - SAVING
 ------------------
+Ctrl+Z undoes page edits as well as markup, so a deletion or a reorder can
+be taken back. On documents over 600 pages the undo history is not kept for
+page edits, because copying the file each time would be slow.
+
 Page edits and markup are held in memory until you save. Printing,
 exporting pictures, extracting pages and snapshots do include markup you
 have not saved yet.

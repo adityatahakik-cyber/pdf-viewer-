@@ -339,6 +339,10 @@ class MainWindow(QMainWindow):
             g3.addAction(a)
         {"night": self.a_read_night, "sepia": self.a_read_sepia}.get(
             self.settings.get("reading_mode", "normal"), self.a_read_normal).setChecked(True)
+        self.a_ribbon = A("Show the &Ribbon", self._toggle_ribbon, "Ctrl+F1",
+                          None, True,
+                          "Hide the tools and keep just the tab names")
+        self.a_ribbon.setChecked(not self.settings.get("ribbon_collapsed", False))
         self.a_cover = A("&Cover Page First", self._toggle_cover, None, "cover", True,
                          "In two-page view, show page 1 on its own like a book cover")
         self.a_cover.setChecked(bool(self.settings.get("cover_offset", False)))
@@ -463,7 +467,7 @@ class MainWindow(QMainWindow):
             rm.addAction(a)
         m.addAction(self.a_cover)
         m.addAction(self.a_add_bookmark)
-        for a in (None, self.a_sidebar, self.a_forms, self.a_full, self.a_present,
+        for a in (None, self.a_ribbon, self.a_sidebar, self.a_forms, self.a_full, self.a_present,
                   None, self.a_xpframe):
             m.addSeparator() if a is None else m.addAction(a)
         m = mb.addMenu("&Help")
@@ -665,6 +669,10 @@ class MainWindow(QMainWindow):
 
         self.ribbon.fit_height()
         self.ribbon.show_tab("home")
+        self.ribbon.collapsedChanged.connect(
+            lambda on: self.a_ribbon.setChecked(not on))
+        if self.settings.get("ribbon_collapsed", False):
+            self.ribbon.set_collapsed(True)
         holder = QWidget()
         holder.setObjectName("RibbonHolder")
         holder.setAutoFillBackground(True)
@@ -714,6 +722,36 @@ class MainWindow(QMainWindow):
         if name in action:
             action[name].setChecked(True)
 
+    TOOL_HINTS = {
+        "select": "",
+        "hand": "Drag to move the page around.",
+        "zoombox": "Drag a box around the area to zoom into.",
+        "snapshot": "Drag a box around the area to copy it as a picture.",
+        "highlight": "Select the text you want to highlight.",
+        "underline": "Select the text you want to underline.",
+        "strikeout": "Select the text you want to strike through.",
+        "note": "Click where the comment belongs, then type it.",
+        "typewriter": "Drag a box where the text should go, then type it.",
+        "pen": "Hold the left button and draw.",
+        "line": "Drag from one end of the line to the other.",
+        "arrow": "Drag from the tail of the arrow to its point.",
+        "rectangle": "Drag across the area the rectangle should cover.",
+        "ellipse": "Drag across the area the ellipse should cover.",
+        "stamp": "Click where the stamp should go.",
+        "signature": "Click where your signature should go.",
+        "datestamp": "Click where today's date should go.",
+    }
+
+    def _tool_hint(self):
+        v = self.view()
+        if v is None:
+            return
+        hint = self.TOOL_HINTS.get(v.tool, "")
+        if hint:
+            self.st_msg.setText(hint + "   (Esc to stop)")
+        else:
+            self.st_msg.setText("Ready")
+
     def _on_tool(self, name):
         v = self.view()
         if v is None: return
@@ -739,6 +777,7 @@ class MainWindow(QMainWindow):
             v.set_tool(name)
         v.setFocus()
         self._update_ui()
+        self._tool_hint()
 
     def _color_changed(self, _):
         v = self.view()
@@ -1276,6 +1315,14 @@ class MainWindow(QMainWindow):
         self.st_msg.setText({"night": "Night mode on", "sepia": "Sepia mode on"}.get(
             mode, "Normal page colours"))
 
+    def _toggle_ribbon(self):
+        on = not self.a_ribbon.isChecked()
+        self.ribbon.set_collapsed(on)
+        self.settings.set("ribbon_collapsed", on)
+        self.settings.save()
+        self.st_msg.setText("Ribbon hidden - double-click a tab name to bring it back"
+                            if on else "Ready")
+
     def _toggle_cover(self):
         on = self.a_cover.isChecked()
         self.settings.set("cover_offset", on)
@@ -1582,6 +1629,7 @@ class MainWindow(QMainWindow):
         v.context_actions = self.context_actions
         v.show_forms = self.settings.get("show_forms", True)
         v.snapshotTaken.connect(self._on_snapshot)
+        v.escapePressed.connect(self._tool_hint)
         v.set_reading_mode(self.settings.get("reading_mode", "normal"))
         v.cover_offset = bool(self.settings.get("cover_offset", False))
         v.annot_color = self.settings.get("default_color", "red")

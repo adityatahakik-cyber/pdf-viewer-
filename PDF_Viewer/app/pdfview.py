@@ -58,6 +58,7 @@ class PdfView(QAbstractScrollArea):
     exitRequested = Signal()
     annotationsChanged = Signal()
     snapshotTaken = Signal(object)
+    escapePressed = Signal()
 
     def __init__(self, ctx, pool, presentation=False, parent=None):
         super().__init__(parent)
@@ -1484,6 +1485,19 @@ class PdfView(QAbstractScrollArea):
                 self.go_to_page(self.ctx.count - 1, record=False)
             elif k == Qt.Key.Key_Escape:
                 self.exitRequested.emit()
+            return
+        if k == Qt.Key.Key_Escape:
+            # One key that always gets you back to normal.
+            if self._cloud_points:
+                self._cloud_points = []
+            elif self.selected_annot is not None:
+                self.selected_annot = None
+            elif self.tool != TOOL_SELECT:
+                self.set_tool(TOOL_SELECT)
+                self.escapePressed.emit()
+            elif self.has_selection():
+                self.clear_selection()
+            self.viewport().update()
             return
         if e.modifiers() & (Qt.KeyboardModifier.ControlModifier | Qt.KeyboardModifier.AltModifier):
             return super().keyPressEvent(e)

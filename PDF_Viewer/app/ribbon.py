@@ -10,7 +10,7 @@ from PySide6.QtWidgets import (QWidget, QFrame, QVBoxLayout, QHBoxLayout,
                                QTabWidget, QComboBox, QLineEdit, QButtonGroup,
                                QScrollArea)
 
-BIG_ICON = QSize(32, 32)
+BIG_ICON = QSize(26, 26)
 SMALL_ICON = QSize(16, 16)
 
 
@@ -26,8 +26,8 @@ class RibbonButton(QToolButton):
         if big:
             self.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextUnderIcon)
             self.setIconSize(BIG_ICON)
-            self.setMinimumWidth(50)
-            self.setMaximumWidth(84)
+            self.setMinimumWidth(48)
+            self.setMaximumWidth(82)
             self.setSizePolicy(QSizePolicy.Policy.Preferred,
                                QSizePolicy.Policy.Expanding)
             # QToolButton elides instead of wrapping, so break the label
@@ -87,13 +87,13 @@ class RibbonGroup(QFrame):
         super().__init__(parent)
         self.setObjectName("RibbonGroup")
         outer = QVBoxLayout(self)
-        outer.setContentsMargins(4, 3, 4, 2)
-        outer.setSpacing(1)
+        outer.setContentsMargins(3, 1, 3, 0)
+        outer.setSpacing(0)
         self.body = QWidget()
         self.grid = QGridLayout(self.body)
-        self.grid.setContentsMargins(2, 2, 2, 2)
+        self.grid.setContentsMargins(1, 1, 1, 0)
         self.grid.setHorizontalSpacing(2)
-        self.grid.setVerticalSpacing(1)
+        self.grid.setVerticalSpacing(0)
         outer.addWidget(self.body, 1)
         cap = QLabel(title)
         cap.setObjectName("RibbonGroupTitle")
@@ -154,8 +154,8 @@ class RibbonTab(QWidget):
         super().__init__(parent)
         self.setObjectName("RibbonTab")
         self.row = QHBoxLayout(self)
-        self.row.setContentsMargins(4, 3, 4, 3)
-        self.row.setSpacing(3)
+        self.row.setContentsMargins(3, 1, 3, 1)
+        self.row.setSpacing(2)
         self._stretch_added = False
 
     def add_group(self, title):
@@ -174,7 +174,9 @@ class RibbonTab(QWidget):
 
 
 class Ribbon(QTabWidget):
-    """The whole ribbon. Tabs: Home, Markup, Pages, Stamps."""
+    """The whole ribbon: a row of tabs, each holding groups of tools."""
+
+    collapsedChanged = Signal(bool)
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -184,6 +186,7 @@ class Ribbon(QTabWidget):
         self.tabBar().setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self._tabs = {}
         self._areas = {}
+        self.collapsed = False
 
     def add_tab(self, key, title, index=None):
         t = RibbonTab()
@@ -215,6 +218,26 @@ class Ribbon(QTabWidget):
         if area is not None:
             self.setCurrentWidget(area)
 
+    def set_collapsed(self, on):
+        """Hide the tools and leave only the row of tab names."""
+        on = bool(on)
+        if on == self.collapsed:
+            return
+        self.collapsed = on
+        for area in self._areas.values():
+            area.setVisible(not on)
+        if on:
+            self.setMaximumHeight(self.tabBar().sizeHint().height() + 2)
+        else:
+            self.setMaximumHeight(16777215)
+        self.collapsedChanged.emit(on)
+
+    def mouseDoubleClickEvent(self, e):
+        if self.tabBar().geometry().contains(e.position().toPoint()):
+            self.set_collapsed(not self.collapsed)
+            return
+        super().mouseDoubleClickEvent(e)
+
     def fit_height(self):
         """Fix the height so a scroll bar never squeezes the buttons."""
         h = max((t.sizeHint().height() for t in self._tabs.values()), default=96)
@@ -241,7 +264,7 @@ QToolBar#RibbonBar { background: #ECE9D8; border: none;
         stop:0 #EFEEE4, stop:1 #DBD8C6);
     border: 1px solid #A9B6C8; border-bottom: none;
     border-top-left-radius: 3px; border-top-right-radius: 3px;
-    padding: 3px 13px; margin-right: 2px; color: #1B3A68; }
+    padding: 2px 12px; margin-right: 2px; color: #1B3A68; }
 #Ribbon > QTabBar::tab:selected { background: qlineargradient(x1:0,y1:0,x2:0,y2:1,
         stop:0 #FFFFFF, stop:1 #FBFBF8);
     border-color: #8CA5C4; color: #0A2A55; font-weight: bold; }
@@ -257,12 +280,12 @@ QScrollArea#RibbonScroll > QWidget { background: transparent; }
 #RibbonGroup { background: transparent;
     border-left: 1px solid #D6D3C2; border-right: 1px solid #D6D3C2;
     border-radius: 2px; }
-#RibbonGroupTitle { color: #5A6472; font-size: 10px; padding-top: 1px;
-    background: transparent; }
+#RibbonGroupTitle { color: #5A6472; font-size: 9px; padding: 0px;
+    margin: 0px; background: transparent; }
 #RibbonFieldLabel { color: #1B3A68; background: transparent; }
 #RibbonGroup QLabel { color: #1B3A68; background: transparent; }
 #RibbonGroup QToolButton { border: 1px solid transparent; border-radius: 3px;
-    padding: 2px 4px; color: #0A2A55; background: transparent; }
+    padding: 1px 3px; color: #0A2A55; background: transparent; }
 #RibbonGroup QToolButton:hover { border-color: #F8B636;
     background: qlineargradient(x1:0,y1:0,x2:0,y2:1,
         stop:0 #FFF3D0, stop:1 #FFE08A); color: #0A2A55; }

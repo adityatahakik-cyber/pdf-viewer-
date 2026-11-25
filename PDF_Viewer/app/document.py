@@ -89,6 +89,20 @@ class DocContext:
             except Exception as e:
                 print("markup not read back:", e)
 
+    def replace_document(self, data):
+        """Swap in a different version of the page tree (used by undo)."""
+        try:
+            old = self.doc
+            self.doc = fitz.open(stream=data, filetype="pdf")
+            if self.password:
+                self.doc.authenticate(self.password)
+            try:
+                old.close()
+            except Exception:
+                pass
+        except Exception as e:
+            print("could not restore pages:", e)
+
     def sync_markup(self):
         """Put the markup as it stands into the in-memory PDF (not onto disk).
 

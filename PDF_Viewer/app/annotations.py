@@ -388,6 +388,18 @@ class UndoStack:
         if len(self.undo) > self.max_depth:
             self.undo.pop(0)
 
+    def push_done(self, cmd):
+        """Record something that has already happened."""
+        self.undo.append(cmd)
+        self.redo.clear()
+        if len(self.undo) > self.max_depth:
+            self.undo.pop(0)
+
+    def clear_for_page_change(self):
+        """Drop the history when a change cannot be undone."""
+        self.undo.clear()
+        self.redo.clear()
+
     def can_undo(self):
         return bool(self.undo)
 

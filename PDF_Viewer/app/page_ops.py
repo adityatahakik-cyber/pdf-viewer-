@@ -12,20 +12,90 @@ IMAGE_EXTS = (".png", ".jpg", ".jpeg", ".bmp", ".gif", ".tif", ".tiff", ".webp")
 
 
 # ============================================================================
+# undo support
+# ============================================================================
+class PageOperation:
+    """Undo entry for a change to the pages themselves.
+
+    The page tree is held as PDF bytes before and after the change, so any
+    operation can be put back exactly, including the markup that went with
+    the deleted pages.
+    """
+
+    def __init__(self, ctx, label):
+        self.ctx = ctx
+        self.label = label
+        self.before = ctx.doc.tobytes()
+        self.before_annots = self._snap()
+        self.after = None
+        self.after_annots = None
+
+    def _snap(self):
+        """Remember which markup was present and what its fields were.
+
+        The markup dicts themselves are kept, not copies: the markup undo
+        commands identify their item by object, so replacing them with copies
+        would break undo for anything done before this page change.
+        """
+        return [(a, dict(a)) for a in self.ctx.annotations]
+
+    def capture_after(self):
+        self.after = self.ctx.doc.tobytes()
+        self.after_annots = self._snap()
+
+    def _restore(self, data, annots):
+        self.ctx.replace_document(data)
+        self.ctx.annotations[:] = [a for a, _ in annots]
+        for a, fields in annots:
+            a.clear()
+            a.update(fields)
+        self.ctx.dirty = True
+        self.ctx.apply_working()
+
+    def do(self):
+        if self.after is not None:
+            self._restore(self.after, self.after_annots)
+
+    def undo(self):
+        self._restore(self.before, self.before_annots)
+
+
+def _record(ctx, label):
+    """Start an undo entry, unless the document is too big to copy quickly."""
+    try:
+        if ctx.count > 600:          # a snapshot of a very large file is slow
+            return None
+        return PageOperation(ctx, label)
+    except Exception:
+        return None
+
+
+def _commit(ctx, op):
+    if op is None:
+        ctx.undo.clear_for_page_change()
+        return
+    op.capture_after()
+    ctx.undo.push_done(op)
+
+
+# ============================================================================
 # in-place operations on an open document
 # ============================================================================
 def rotate_pages(ctx, page_numbers, delta):
     """Rotate pages by delta (multiple of 90)."""
+    _op = _record(ctx, 'Rotate pages')
     for pno in page_numbers:
         if 0 <= pno < ctx.count:
             page = ctx.doc.load_page(pno)
             page.set_rotation((page.rotation + delta) % 360)
     ctx.dirty = True
     ctx.apply_working()
+    _commit(ctx, _op)
 
 
 def delete_pages(ctx, page_numbers):
     """Delete the given pages (by their current indices)."""
+    _op = _record(ctx, 'Delete pages')
     if not page_numbers or ctx.count - len(set(page_numbers)) < 1:
         return False
     removed = set(page_numbers)
@@ -37,16 +107,18 @@ def delete_pages(ctx, page_numbers):
     remaining = [p for p in range(ctx.count) if p not in removed]
     for new, old in enumerate(remaining):
         old_to_new[old] = new
-    ctx.annotations = [a for a in ctx.annotations if a["page"] in old_to_new]
+    ctx.annotations[:] = [a for a in ctx.annotations if a["page"] in old_to_new]
     for a in ctx.annotations:
         a["page"] = old_to_new[a["page"]]
     ctx.dirty = True
     ctx.apply_working()
+    _commit(ctx, _op)
     return True
 
 
 def insert_blank(ctx, after_page, width=None, height=None):
     """Insert a blank page after after_page (or -1 to insert at start)."""
+    _op = _record(ctx, 'Insert page')
     if width is None or height is None:
         w, h = ctx.sizes[max(0, min(after_page, ctx.count - 1))] if ctx.count else (595, 842)
     else:
@@ -57,9 +129,11 @@ def insert_blank(ctx, after_page, width=None, height=None):
             a["page"] += 1
     ctx.dirty = True
     ctx.apply_working()
+    _commit(ctx, _op)
 
 
 def duplicate_page(ctx, pno):
+    _op = _record(ctx, 'Duplicate page')
     if not (0 <= pno < ctx.count):
         return
     ctx.doc.fullcopy_page(pno)
@@ -67,10 +141,12 @@ def duplicate_page(ctx, pno):
     ctx.doc.move_page(ctx.count - 1, pno + 1)
     ctx.dirty = True
     ctx.apply_working()
+    _commit(ctx, _op)
 
 
 def move_page(ctx, src, dst):
     """Move page src to position dst (0-based)."""
+    _op = _record(ctx, 'Move page')
     if not (0 <= src < ctx.count):
         return
     dst = max(0, min(ctx.count - 1, dst))
@@ -90,6 +166,7 @@ def move_page(ctx, src, dst):
             a["page"] = p + 1
     ctx.dirty = True
     ctx.apply_working()
+    _commit(ctx, _op)
 
 
 def reorder_pages(ctx, new_order):
@@ -97,15 +174,17 @@ def reorder_pages(ctx, new_order):
 
     Example: new_order = [2, 0, 1] means the new doc's p0 is the old p2, etc.
     """
+    _op = _record(ctx, 'Reorder pages')
     if len(new_order) != ctx.count or sorted(new_order) != list(range(ctx.count)):
         return False
     ctx.doc.select(list(new_order))
     old_to_new = {old: new for new, old in enumerate(new_order)}
-    ctx.annotations = [a for a in ctx.annotations if a["page"] in old_to_new]
+    ctx.annotations[:] = [a for a in ctx.annotations if a["page"] in old_to_new]
     for a in ctx.annotations:
         a["page"] = old_to_new[a["page"]]
     ctx.dirty = True
     ctx.apply_working()
+    _commit(ctx, _op)
     return True
 
 
