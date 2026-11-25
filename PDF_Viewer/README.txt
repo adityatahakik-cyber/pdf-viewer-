@@ -148,7 +148,8 @@ View > Preferences (Ctrl+,).
                and press the new keys. Backspace leaves the command with
                no shortcut. If the keys are already used, you are asked
                before they are moved. Reset All to Default undoes it all.
-  Appearance   reading mode, form field shading, thumbnail size
+  Appearance   reading mode, form field shading, thumbnail size, and the
+               text size of the menus, ribbon and panels
 
 F1 lists the shortcuts as they are now, including any you have changed.
 
@@ -259,6 +260,10 @@ macOS
   download in one of its own. Unzip it twice: the first gives you
   PDF_Viewer_Mac.zip, the second gives you PDF_Viewer.app.
 
+  On macOS the normal Mac window frame is used, not the Windows XP one, so
+  the window cannot end up underneath the system menu bar. You can switch to
+  the XP frame under View if you prefer the look.
+
   Drag PDF_Viewer.app to Applications. The first time, right-click it and
   choose Open, then confirm. Do not double-click it the first time: because
   the app is not signed by Apple, double-clicking gives a dead end instead of
@@ -272,6 +277,12 @@ macOS
 
   then open it normally. Signing the app so none of this is needed requires a
   paid Apple Developer account.
+
+If the menus and buttons look too small or too large, change the text size
+under View > Preferences > Appearance. The starting size follows whatever is
+normal for the operating system, which differs between Windows and macOS.
+The change takes effect the next time PDF_Viewer starts.
+
 
 Settings are stored per user:
   Windows   %APPDATA%\PDF_Viewer

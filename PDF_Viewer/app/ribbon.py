@@ -26,8 +26,9 @@ class RibbonButton(QToolButton):
         if big:
             self.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextUnderIcon)
             self.setIconSize(BIG_ICON)
-            self.setMinimumWidth(48)
-            self.setMaximumWidth(82)
+            k = max(0.85, min(1.6, self.font().pointSizeF() / 9.0))
+            self.setMinimumWidth(int(44 * k))
+            self.setMaximumWidth(int(80 * k))
             self.setSizePolicy(QSizePolicy.Policy.Preferred,
                                QSizePolicy.Policy.Expanding)
             # QToolButton elides instead of wrapping, so break the label
@@ -97,6 +98,11 @@ class RibbonGroup(QFrame):
         outer.addWidget(self.body, 1)
         cap = QLabel(title)
         cap.setObjectName("RibbonGroupTitle")
+        # Sized relative to the interface text, so it scales with it instead
+        # of being pinned to a pixel size that is tiny on a Mac.
+        cf = cap.font()
+        cf.setPointSizeF(max(6.5, cap.font().pointSizeF() * 0.86))
+        cap.setFont(cf)
         cap.setAlignment(Qt.AlignmentFlag.AlignHCenter)
         outer.addWidget(cap)
         self._col = 0
@@ -239,10 +245,18 @@ class Ribbon(QTabWidget):
         super().mouseDoubleClickEvent(e)
 
     def fit_height(self):
-        """Fix the height so a scroll bar never squeezes the buttons."""
+        """Fix the height so a scroll bar never squeezes the buttons.
+
+        The sideways scroll bar appears whenever a tab is wider than the
+        window, so its height has to be reserved up front or it clips the
+        group captions along the bottom.
+        """
         h = max((t.sizeHint().height() for t in self._tabs.values()), default=96)
+        bar = 0
         for area in self._areas.values():
-            area.setFixedHeight(h + 2)
+            bar = max(bar, area.horizontalScrollBar().sizeHint().height())
+        for area in self._areas.values():
+            area.setFixedHeight(h + bar + 4)
 
 
 # ---------------------------------------------------------------------
@@ -252,9 +266,8 @@ RIBBON_QSS = """
 /* Explicit colours everywhere: the app must look the same whether Windows
    is in light or dark mode, so nothing here is left transparent and every
    text colour is stated. */
-QToolBar#RibbonBar { background: #ECE9D8; border: none;
-    border-bottom: 1px solid #8CA5C4; padding: 0px; spacing: 0px; }
-#RibbonHolder { background: #ECE9D8; }
+#RibbonHolder { background: #ECE9D8; border: none;
+    border-bottom: 1px solid #8CA5C4; }
 #Ribbon { background: #ECE9D8; }
 #Ribbon::pane { border: 1px solid #8CA5C4; border-top: none;
     background: qlineargradient(x1:0,y1:0,x2:0,y2:1,
@@ -280,7 +293,7 @@ QScrollArea#RibbonScroll > QWidget { background: transparent; }
 #RibbonGroup { background: transparent;
     border-left: 1px solid #D6D3C2; border-right: 1px solid #D6D3C2;
     border-radius: 2px; }
-#RibbonGroupTitle { color: #5A6472; font-size: 9px; padding: 0px;
+#RibbonGroupTitle { color: #5A6472; padding: 0px;
     margin: 0px; background: transparent; }
 #RibbonFieldLabel { color: #1B3A68; background: transparent; }
 #RibbonGroup QLabel { color: #1B3A68; background: transparent; }

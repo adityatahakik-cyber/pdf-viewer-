@@ -171,7 +171,13 @@ class MainWindow(QMainWindow):
         self.tabs.currentChanged.connect(self._tab_changed)
         self.stack.addWidget(self.start)
         self.stack.addWidget(self.tabs)
-        self.setCentralWidget(self.stack)
+        # One column: the ribbon on top, the documents below.
+        central = QWidget()
+        self._ribbon_host = QVBoxLayout(central)
+        self._ribbon_host.setContentsMargins(0, 0, 0, 0)
+        self._ribbon_host.setSpacing(0)
+        self._ribbon_host.addWidget(self.stack, 1)
+        self.setCentralWidget(central)
 
         panels_mod.set_thumb_size(self.settings.get("thumb_size", "medium"))
         self.sig_store = SignatureStore(self.settings.dir)
@@ -218,9 +224,15 @@ class MainWindow(QMainWindow):
         self.a_find_prev = A("Find Pre&vious", lambda: self._find_step(-1), "Shift+F3")
         self.a_zin = A("Zoom &In", v("zoom_in"), ["Ctrl+=", "Ctrl++"], "zoom_in")
         self.a_zout = A("Zoom &Out", v("zoom_out"), "Ctrl+-", "zoom_out")
-        self.a_actual = A("&Actual Size", v("actual"), "Ctrl+1", "actual")
-        self.a_fitpage = A("&Fit Page", v("fit_page"), "Ctrl+0", "fit_page")
-        self.a_fitwidth = A("Fit &Width", v("fit_width"), "Ctrl+2", "fit_width")
+        # The three zoom fits are states, not one-shot commands: the one in
+        # force stays lit so it is obvious which is active. They are not in an
+        # exclusive group, because a typed zoom percentage means none of them.
+        self.a_actual = A("&Actual Size", v("actual"), "Ctrl+1", "actual", True,
+                          "Show the page at 100%")
+        self.a_fitpage = A("&Fit Page", v("fit_page"), "Ctrl+0", "fit_page", True,
+                           "Fit the whole page in the window")
+        self.a_fitwidth = A("Fit &Width", v("fit_width"), "Ctrl+2", "fit_width", True,
+                            "Fit the page width to the window")
         self.a_single = A("&Single Page", v("single"), "Ctrl+4", "single", True)
         self.a_cont = A("Single Page &Continuous", v("continuous"), "Ctrl+5", "continuous", True)
         self.a_facing = A("&Two Page Continuous", v("facing"), "Ctrl+6", "facing", True)
@@ -287,7 +299,8 @@ class MainWindow(QMainWindow):
         self.a_next_tab = A("Next Document", lambda: self._cycle_tab(1), "Ctrl+Tab")
         self.a_prev_tab = A("Previous Document", lambda: self._cycle_tab(-1), "Ctrl+Shift+Tab")
         self.a_xpframe = A("Use &XP Window Frame", self._toggle_frame, None, None, True)
-        self.a_xpframe.setChecked(self.settings.get("xp_frame", True))
+        self.a_xpframe.setChecked(
+            self.settings.get("xp_frame", _sys.platform == "win32"))
         self.a_keys = A("&Keyboard Shortcuts", self.show_keys, "F1")
         self.a_about = A("&About %s" % APP_NAME, self.show_about)
         # ---- Phase 3: page operations ----
@@ -475,6 +488,19 @@ class MainWindow(QMainWindow):
         m.addSeparator()
         m.addAction(self.a_about)
 
+    def _uw(self, px):
+        """A pixel width that follows the interface text size.
+
+        Fields given a fixed width in pixels clip their text once the text is
+        bigger, which is what happens on macOS where the base size is larger.
+        """
+        try:
+            from . import theme
+            factor = max(0.8, min(1.8, self.font().pointSizeF() / 9.0))
+        except Exception:
+            factor = 1.0
+        return int(round(px * factor))
+
     def _make_toolbar(self):
         """Build the Excel-style ribbon, one tab per group of related tools."""
         self.ribbon = Ribbon()
@@ -498,7 +524,7 @@ class MainWindow(QMainWindow):
 
         g = home.add_group("Pages")
         self.page_edit = QLineEdit()
-        self.page_edit.setFixedWidth(52)
+        self.page_edit.setFixedWidth(self._uw(52))
         self.page_edit.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.page_edit.returnPressed.connect(self._page_entered)
         self.page_total = QLabel(" / 0 ")
@@ -517,7 +543,7 @@ class MainWindow(QMainWindow):
         g = home.add_group("Zoom")
         self.zoom_box = QComboBox()
         self.zoom_box.setEditable(True)
-        self.zoom_box.setFixedWidth(104)
+        self.zoom_box.setFixedWidth(self._uw(104))
         self.zoom_box.addItems(["Fit Width", "Fit Page", "Actual Size", "10%", "25%",
                                 "50%", "75%", "100%", "125%", "150%", "200%", "300%",
                                 "400%", "800%", "1600%", "3200%", "6400%"])
@@ -540,7 +566,7 @@ class MainWindow(QMainWindow):
         g = home.add_group("Find")
         self.search_edit = QLineEdit()
         self.search_edit.setPlaceholderText("Find in document")
-        self.search_edit.setFixedWidth(150)
+        self.search_edit.setFixedWidth(self._uw(150))
         self.search_edit.setClearButtonEnabled(True)
         self.search_edit.returnPressed.connect(lambda: self.find(self.search_edit.text()))
         g.add_big(self.a_find)
@@ -566,7 +592,7 @@ class MainWindow(QMainWindow):
 
         g = mk.add_group("Colour")
         self.color_box = QComboBox()
-        self.color_box.setFixedWidth(104)
+        self.color_box.setFixedWidth(self._uw(104))
         for cname, rgb in COLORS.items():
             pm = QPixmap(14, 14)
             pm.fill(QColor(int(rgb[0] * 255), int(rgb[1] * 255), int(rgb[2] * 255)))
@@ -626,7 +652,7 @@ class MainWindow(QMainWindow):
         g.add_big(self.a_signature, "Sign")
         g.add_big(self.a_sig_manage, "Manage")
         self.sig_size_box = QComboBox()
-        self.sig_size_box.setFixedWidth(96)
+        self.sig_size_box.setFixedWidth(self._uw(96))
         for label, pts in (("Small", 110.0), ("Medium", 160.0), ("Large", 230.0)):
             self.sig_size_box.addItem(label, pts)
         self.sig_size_box.setCurrentIndex(1)
@@ -636,7 +662,7 @@ class MainWindow(QMainWindow):
         g = sp.add_group("Stamp")
         g.add_big(self.a_stamp)
         self.stamp_box = QComboBox()
-        self.stamp_box.setFixedWidth(126)
+        self.stamp_box.setFixedWidth(self._uw(126))
         self.stamp_box.addItems(STAMPS)
         i = self.stamp_box.findText(self.settings.get("default_stamp", "APPROVED"))
         self.stamp_box.setCurrentIndex(max(0, i))
@@ -673,6 +699,10 @@ class MainWindow(QMainWindow):
             lambda on: self.a_ribbon.setChecked(not on))
         if self.settings.get("ribbon_collapsed", False):
             self.ribbon.set_collapsed(True)
+        # The ribbon sits directly in the window, not inside a QToolBar.
+        # A widget embedded in a toolbar is handled differently on macOS and
+        # can stop receiving clicks there, which made every ribbon button
+        # dead while the scroll wheel still worked.
         holder = QWidget()
         holder.setObjectName("RibbonHolder")
         holder.setAutoFillBackground(True)
@@ -680,14 +710,8 @@ class MainWindow(QMainWindow):
         hl.setContentsMargins(0, 0, 0, 0)
         hl.setSpacing(0)
         hl.addWidget(self.ribbon)
-        tb = QToolBar("Ribbon")
-        tb.setObjectName("RibbonBar")
-        tb.setMovable(False)
-        tb.setFloatable(False)
-        tb.addWidget(holder)
-        tb.setContextMenuPolicy(Qt.ContextMenuPolicy.PreventContextMenu)
-        self.addToolBar(tb)
-        self.ribbon_bar = tb
+        self.ribbon_bar = holder
+        self._ribbon_host.insertWidget(0, holder)
 
     def _spacer(self, w):
         s = QWidget()
@@ -1754,6 +1778,22 @@ class MainWindow(QMainWindow):
         self.a_next.setEnabled(v.cur_page < n - 1)
         if not self.zoom_box.lineEdit().hasFocus():
             self.zoom_box.setEditText("%g%%" % round(v.zoom * 100, 1))
+        # Light the fit that is actually in force. fit_mode is cleared as soon
+        # as the user zooms by any other means, so none of them stays lit
+        # while showing a zoom that is no longer a fit.
+        self.a_fitpage.setChecked(v.fit_mode == "page")
+        self.a_fitwidth.setChecked(v.fit_mode == "width")
+        self.a_actual.setChecked(v.fit_mode is None and abs(v.zoom - 1.0) < 0.005)
+        # Everything else that shows an on/off state is read back from the
+        # thing it controls, so a button can never claim a state the document
+        # is not actually in - whichever route changed it.
+        {"night": self.a_read_night, "sepia": self.a_read_sepia}.get(
+            v.reading_mode, self.a_read_normal).setChecked(True)
+        self.a_cover.setChecked(bool(v.cover_offset))
+        self.a_forms.setChecked(bool(v.show_forms))
+        self.a_sidebar.setChecked(self.tab().sidebar.isVisible())
+        self.a_full.setChecked(self.window().isFullScreen())
+        self.a_ribbon.setChecked(not self.ribbon.collapsed)
         {"single": self.a_single, "continuous": self.a_cont, "facing": self.a_facing}[v.mode].setChecked(True)
         act = {"hand": self.a_hand, "select": self.a_select,
                "zoombox": self.a_zbox}.get(v.tool)
@@ -1809,7 +1849,10 @@ class MainWindow(QMainWindow):
 
     def toggle_fullscreen(self):
         top = self.window()
-        if hasattr(top, "toggle_fullscreen"):
+        # Only delegate to a DIFFERENT top-level widget (the XP shell).
+        # When the native window frame is in use, top IS this window, and
+        # delegating would call this method forever.
+        if top is not self and hasattr(top, "toggle_fullscreen"):
             on = top.toggle_fullscreen()
         else:
             on = not top.isFullScreen()

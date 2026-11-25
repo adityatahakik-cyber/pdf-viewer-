@@ -10,7 +10,18 @@ SELECT = "#316AC5"      # XP selection blue
 EDGE = "#7F9DB9"        # XP text-box border
 DARK_EDGE = "#ACA899"
 
+import sys as _sys
+
 UI_FONTS = ["Tahoma", "Segoe UI", "DejaVu Sans"]
+if _sys.platform == "darwin":
+    # Tahoma is a Windows face and macOS renders it small and thin. Use the
+    # system face there, at the size macOS interfaces actually use: 8.25pt is
+    # normal on Windows and unreadable on a Mac.
+    UI_FONTS = ["SF Pro Text", "Helvetica Neue", "Lucida Grande", "Arial"]
+
+# Base interface text size per platform, before the user's own adjustment.
+BASE_PT = {"win32": 8.25, "darwin": 12.0}.get(_sys.platform, 9.0)
+TEXT_SCALES = {"small": 0.88, "normal": 1.0, "large": 1.15, "larger": 1.3}
 TITLE_FONTS = ["Trebuchet MS", "Tahoma", "DejaVu Sans"]
 
 
@@ -244,7 +255,12 @@ QPushButton#TaskLink:hover { color: #428EFF; text-decoration: underline; }
 """
 
 
-def apply(app):
+def text_size(scale="normal"):
+    """Interface text size in points for this platform and setting."""
+    return round(BASE_PT * TEXT_SCALES.get(scale, 1.0), 2)
+
+
+def apply(app, scale="normal"):
     app.setStyle("Fusion")
     # This app is styled for the Windows XP Luna look, so it must not follow
     # the system dark theme. Qt 6.8+ exposes a colour scheme hint; older
@@ -273,7 +289,7 @@ def apply(app):
     app.setPalette(pal)
     f = QFont()
     f.setFamilies(UI_FONTS)
-    f.setPointSizeF(8.25)
+    f.setPointSizeF(text_size(scale))
     app.setFont(f)
     app.setStyleSheet(QSS % {"face": FACE, "sel": SELECT, "edge": EDGE, "dark": DARK_EDGE, "img": _images()})
 
@@ -281,6 +297,6 @@ def apply(app):
 def title_font(size=10, bold=True):
     f = QFont()
     f.setFamilies(TITLE_FONTS)
-    f.setPointSizeF(size)
+    f.setPointSizeF(size * (BASE_PT / 8.25))
     f.setBold(bold)
     return f

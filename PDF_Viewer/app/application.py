@@ -59,26 +59,45 @@ def run(args):
     from .mainwindow import MainWindow
     from .xpframe import XPShell
 
-    theme.apply(app)
+    settings_early = Settings()
+    theme.apply(app, settings_early.get("text_size", "normal"))
     app.setWindowIcon(icons.icon("app"))
-    settings = Settings()
+    settings = settings_early
     win = MainWindow(settings)
-    top = XPShell(win) if settings.get("xp_frame", True) else win
+    # The XP frame is a frameless window with its own title bar. That is the
+    # point of it on Windows, but on macOS a frameless window can end up under
+    # the system menu bar, where the app's own menu row is clipped and cannot
+    # be clicked. Use the real window frame there unless the user asks
+    # otherwise.
+    top = XPShell(win) if settings.get("xp_frame", sys.platform == "win32") else win
     geo = settings.get("geometry")
     if geo:
         top.restoreGeometry(QByteArray.fromBase64(geo.encode()))
     else:
         top.resize(1200, 820)
-    # If the monitor this window was on has been unplugged, bring it back
-    # onto a screen that exists.
+    # Keep the window somewhere it can actually be used: on a screen that
+    # exists, and clear of reserved strips like the macOS menu bar and the
+    # Windows taskbar. availableGeometry already excludes those.
     try:
         from PySide6.QtGui import QGuiApplication
         frame = top.frameGeometry()
-        if not any(sc.availableGeometry().intersects(frame)
-                   for sc in QGuiApplication.screens()):
-            area = QGuiApplication.primaryScreen().availableGeometry()
+        screen = next((sc for sc in QGuiApplication.screens()
+                       if sc.availableGeometry().intersects(frame)), None)
+        if screen is None:
+            screen = QGuiApplication.primaryScreen()
+            area = screen.availableGeometry()
             top.resize(min(1200, area.width()), min(820, area.height()))
             top.move(area.left() + 40, area.top() + 40)
+        else:
+            area = screen.availableGeometry()
+            w = min(top.width(), area.width())
+            h = min(top.height(), area.height())
+            if (w, h) != (top.width(), top.height()):
+                top.resize(w, h)
+            x = min(max(top.x(), area.left()), area.right() - w + 1)
+            y = min(max(top.y(), area.top()), area.bottom() - h + 1)
+            if (x, y) != (top.x(), top.y()):
+                top.move(x, y)
     except Exception:
         pass
     top.show()

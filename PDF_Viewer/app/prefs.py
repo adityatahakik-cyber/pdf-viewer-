@@ -17,6 +17,8 @@ MODE_CHOICES = [("Single Page", "single"), ("Continuous", "continuous"),
 SIDEBAR_CHOICES = [("Bookmarks, when the document has them", "auto"),
                    ("Always the Pages panel", "pages")]
 THUMB_CHOICES = [("Small", "small"), ("Medium", "medium"), ("Large", "large")]
+TEXT_CHOICES = [("Small", "small"), ("Normal", "normal"),
+                ("Large", "large"), ("Larger", "larger")]
 READING_CHOICES = [("Normal", "normal"), ("Night (light on dark)", "night"),
                    ("Sepia (warm paper)", "sepia")]
 DATE_CHOICES = [("25-11-2026", "%d-%m-%Y"), ("25/11/2026", "%d/%m/%Y"),
@@ -30,6 +32,7 @@ DEFAULTS = {
     "default_color": "red", "default_stamp": "APPROVED", "pen_width": 1.8,
     "date_format": "%d-%m-%Y",
     "show_forms": True, "thumb_size": "medium", "reading_mode": "normal",
+    "text_size": "normal",
 }
 
 
@@ -226,6 +229,18 @@ class PreferencesDialog(QDialog):
         g.addWidget(self.forms, 2, 1)
         g.setColumnStretch(1, 1)
         al.addWidget(box)
+        box = QGroupBox("Menus and buttons")
+        g = QGridLayout(box)
+        g.addWidget(QLabel("Text size:"), 0, 0)
+        self.text_size = _combo(TEXT_CHOICES, v["text_size"])
+        g.addWidget(self.text_size, 0, 1)
+        tn = QLabel("Changes the menus, ribbon and panels. Takes effect when "
+                    "PDF_Viewer is started again.")
+        tn.setWordWrap(True)
+        tn.setStyleSheet("color:#555;")
+        g.addWidget(tn, 1, 1)
+        g.setColumnStretch(1, 1)
+        al.addWidget(box)
         box = QGroupBox("Pages panel")
         g = QGridLayout(box)
         g.addWidget(QLabel("Thumbnail size:"), 0, 0)
@@ -317,5 +332,6 @@ class PreferencesDialog(QDialog):
             "date_format": self.datefmt.currentData(),
             "show_forms": self.forms.isChecked(),
             "thumb_size": self.thumb.currentData(),
+            "text_size": self.text_size.currentData(),
             "reading_mode": self.reading.currentData(),
         }
