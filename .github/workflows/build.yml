@@ -126,7 +126,13 @@ jobs:
   # ---------------------------------------------------------------- macOS
   build-mac:
     name: Build macOS .app
-    runs-on: macos-latest
+    # macos-15-intel, not macos-latest: GitHub's Apple Silicon pool is
+    # capacity-constrained on the free plan and jobs can wait 15 minutes and
+    # then fail to get a machine at all. The Intel pool is separate and has
+    # better availability (supported until August 2027). The resulting app is
+    # x86_64 and runs on Apple Silicon Macs through Rosetta, which macOS
+    # offers to install on first launch if it is missing.
+    runs-on: macos-15-intel
     continue-on-error: true
     timeout-minutes: 45
     defaults:
