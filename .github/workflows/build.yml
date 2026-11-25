@@ -1,4 +1,6 @@
-# PDF_Viewer build - Phase 3 (page operations).
+# PDF_Viewer build.
+# Produces two Windows downloads: PDF_Viewer_Setup (a proper installer) and
+# PDF_Viewer_Windows (the bare .exe, for running without installing).
 # Trims unused Qt modules, uses one-file packaging, and tries UPX compression.
 # Target: ~80 MB per download, down from ~266 MB.
 #
@@ -88,12 +90,33 @@ jobs:
             --exclude-module PySide6.QtHttpServer `
             main.py
 
-      - name: Package into a zip
+      - name: Package the plain .exe into a zip
         run: |
           cd dist
           Compress-Archive -Path PDF_Viewer.exe -DestinationPath PDF_Viewer_Windows.zip
 
-      - name: Upload the Windows build
+      - name: Install Inno Setup
+        run: choco install innosetup --no-progress -y
+
+      - name: Build the Windows installer
+        run: |
+          $iscc = Join-Path ${env:ProgramFiles(x86)} "Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) { $iscc = Join-Path $env:ProgramFiles "Inno Setup 6\ISCC.exe" }
+          Write-Host "Using $iscc"
+          & $iscc installer.iss
+          if (-not (Test-Path dist/PDF_Viewer_Setup.exe)) {
+            throw "Inno Setup did not produce dist/PDF_Viewer_Setup.exe"
+          }
+          "{0:N1} MB" -f ((Get-Item dist/PDF_Viewer_Setup.exe).Length / 1MB)
+
+      - name: Upload the Windows installer
+        uses: actions/upload-artifact@v5
+        with:
+          name: PDF_Viewer_Setup
+          path: PDF_Viewer/dist/PDF_Viewer_Setup.exe
+          retention-days: 30
+
+      - name: Upload the plain Windows build
         uses: actions/upload-artifact@v5
         with:
           name: PDF_Viewer_Windows
