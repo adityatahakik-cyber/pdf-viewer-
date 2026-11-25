@@ -185,6 +185,24 @@ jobs:
             --exclude-module PySide6.QtTextToSpeech \
             main.py
 
+      - name: Declare PDF_Viewer as a PDF handler
+        run: |
+          # PyInstaller does not add document types, so macOS never offers the
+          # app under "Open with" or as a default for PDFs. Add them here.
+          PLIST="dist/PDF_Viewer.app/Contents/Info.plist"
+          /usr/libexec/PlistBuddy -c "Add :CFBundleDocumentTypes array" "$PLIST"
+          /usr/libexec/PlistBuddy -c "Add :CFBundleDocumentTypes:0 dict" "$PLIST"
+          /usr/libexec/PlistBuddy -c "Add :CFBundleDocumentTypes:0:CFBundleTypeName string 'PDF Document'" "$PLIST"
+          /usr/libexec/PlistBuddy -c "Add :CFBundleDocumentTypes:0:CFBundleTypeRole string Editor" "$PLIST"
+          /usr/libexec/PlistBuddy -c "Add :CFBundleDocumentTypes:0:LSHandlerRank string Alternate" "$PLIST"
+          /usr/libexec/PlistBuddy -c "Add :CFBundleDocumentTypes:0:LSItemContentTypes array" "$PLIST"
+          /usr/libexec/PlistBuddy -c "Add :CFBundleDocumentTypes:0:LSItemContentTypes:0 string com.adobe.pdf" "$PLIST"
+          /usr/libexec/PlistBuddy -c "Add :CFBundleDocumentTypes:0:CFBundleTypeExtensions array" "$PLIST"
+          /usr/libexec/PlistBuddy -c "Add :CFBundleDocumentTypes:0:CFBundleTypeExtensions:0 string pdf" "$PLIST"
+          /usr/libexec/PlistBuddy -c "Add :NSHighResolutionCapable bool true" "$PLIST" || true
+          plutil -lint "$PLIST"
+          /usr/libexec/PlistBuddy -c "Print :CFBundleDocumentTypes" "$PLIST"
+
       - name: Package into a zip
         run: |
           cd dist
@@ -200,6 +218,9 @@ jobs:
             || { echo "the app inside the zip is not runnable"; exit 1; }
           test -f "_check/PDF_Viewer.app/Contents/Info.plist" \
             || { echo "Info.plist missing from the bundle"; exit 1; }
+          /usr/libexec/PlistBuddy -c "Print :CFBundleDocumentTypes:0:LSItemContentTypes:0" \
+            "_check/PDF_Viewer.app/Contents/Info.plist" | grep -q com.adobe.pdf \
+            || { echo "the PDF handler declaration did not survive packaging"; exit 1; }
           echo "bundle check passed"
           rm -rf _check
 
