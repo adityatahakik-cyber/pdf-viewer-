@@ -203,6 +203,19 @@ jobs:
           plutil -lint "$PLIST"
           /usr/libexec/PlistBuddy -c "Print :CFBundleDocumentTypes" "$PLIST"
 
+      - name: Sign the app so macOS will run it
+        run: |
+          # Apple Silicon refuses to run a binary with no signature at all and
+          # reports it as "damaged". An ad-hoc signature (-s -) costs nothing
+          # and satisfies that requirement. It does NOT remove the
+          # "unidentified developer" prompt, which needs a paid certificate.
+          codesign --force --deep --sign - --timestamp=none dist/PDF_Viewer.app
+          codesign --verify --deep --strict --verbose=2 dist/PDF_Viewer.app
+          echo "--- signature ---"
+          codesign -dv dist/PDF_Viewer.app 2>&1 | head -5
+          arch=$(lipo -archs dist/PDF_Viewer.app/Contents/MacOS/PDF_Viewer 2>/dev/null || echo unknown)
+          echo "built for: $arch"
+
       - name: Package into a zip
         run: |
           cd dist
@@ -221,6 +234,9 @@ jobs:
           /usr/libexec/PlistBuddy -c "Print :CFBundleDocumentTypes:0:LSItemContentTypes:0" \
             "_check/PDF_Viewer.app/Contents/Info.plist" | grep -q com.adobe.pdf \
             || { echo "the PDF handler declaration did not survive packaging"; exit 1; }
+          codesign --verify --deep --strict "_check/PDF_Viewer.app" \
+            || { echo "the signature did not survive packaging"; exit 1; }
+          echo "signature and handler both intact after packaging"
           echo "bundle check passed"
           rm -rf _check
 
