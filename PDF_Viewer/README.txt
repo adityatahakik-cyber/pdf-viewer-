@@ -234,20 +234,33 @@ Press F1 inside the program for the full list.
 
 INSTALLING
 ----------
-Windows   run PDF_Viewer.exe. No installation needed.
-macOS     drag PDF_Viewer.app to Applications. The first time, right-click
-          it and choose Open, because it is not signed by Apple.
+Windows
+  Run PDF_Viewer_Setup.exe. It installs the program into Program Files, adds
+  a Start menu entry, offers a desktop shortcut, and registers PDF_Viewer in
+  the "Open with" list for PDF files. It does NOT take over as your default
+  PDF program; to make it the default, right-click a PDF, choose "Open with"
+  then "Choose another app", pick PDF_Viewer and tick "Always use this app".
+
+  Windows may warn that the publisher is unknown, because the installer is
+  not signed with a paid code-signing certificate. Click "More info" then
+  "Run anyway". Code signing costs a few hundred dollars a year and is the
+  only way to remove that warning.
+
+  To remove it: Settings > Apps > PDF_Viewer > Uninstall, or the Start menu
+  entry. Your preferences, signatures and bookmarks are left in place so a
+  reinstall picks up where you left off.
+
+  If you would rather not install anything, use PDF_Viewer_Windows.zip
+  instead: unzip it and run PDF_Viewer.exe straight from the folder. It needs
+  no installation and works from a USB stick.
+
+macOS
+  Drag PDF_Viewer.app to Applications. The first time, right-click it and
+  choose Open, because it is not signed by Apple.
 
 Settings are stored per user:
   Windows   %APPDATA%\PDF_Viewer
   macOS     ~/.config/PDF_Viewer
 
-
-WHAT IS NOT INCLUDED
---------------------
-Certificate-based digital signatures (the kind that show a green tick in
-Adobe Reader) are not included. They need a signing certificate and a
-cryptographic library that this program does not carry.
-
-There is no dark theme for the program window itself. Night mode darkens the
-pages; the menus and ribbon keep the Windows XP look.
+Removing the program does not delete that folder. Delete it by hand if you
+want to clear your preferences, saved signatures and bookmarks.
