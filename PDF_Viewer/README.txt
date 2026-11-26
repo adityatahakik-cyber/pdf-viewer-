@@ -95,6 +95,9 @@ THE RIBBON
 Commands are grouped into tabs across the top, the way Excel does it:
 
   Home             open, save, print, undo, page navigation, zoom, tools, find
+                   File > Close All (Ctrl+Shift+W) closes every tab at once;
+                   right-clicking a tab offers Close, Close Others, Close All
+                   and Show in Folder
                    (the menu bar has no Markup menu: the Markup tab is it)
   Markup           highlight, underline, strike, text box, pen, shapes, comment
   Pages            insert, duplicate, rotate, delete, combine, split, export

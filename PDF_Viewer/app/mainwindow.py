@@ -168,6 +168,8 @@ class MainWindow(QMainWindow):
         self.tabs.setDocumentMode(False)
         self.tabs.setElideMode(Qt.TextElideMode.ElideMiddle)
         self.tabs.tabCloseRequested.connect(self.close_tab)
+        self.tabs.tabBar().setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self.tabs.tabBar().customContextMenuRequested.connect(self._tab_bar_menu)
         self.tabs.currentChanged.connect(self._tab_changed)
         self.stack.addWidget(self.start)
         self.stack.addWidget(self.tabs)
@@ -214,6 +216,11 @@ class MainWindow(QMainWindow):
         self.a_open = A("&Open...", self.open_dialog, QKeySequence.StandardKey.Open, "open")
         self.a_reload = A("&Reload", self.reload_current, "F5", "reload")
         self.a_close = A("&Close", lambda: self.close_tab(self.tabs.currentIndex()), "Ctrl+W")
+        self.a_close_all = A("Close A&ll", self.close_all_tabs, "Ctrl+Shift+W",
+                             None, False, "Close every open document")
+        self.a_close_others = A("Close &Others", self.close_other_tabs, None,
+                                None, False,
+                                "Close every document except this one")
         self.a_print = A("&Print...", self.print_doc, QKeySequence.StandardKey.Print, "print")
         self.a_props = A("Document P&roperties...", self.show_properties, "Ctrl+D", "info")
         self.a_exit = A("E&xit", lambda: self.window().close(), "Ctrl+Q")
@@ -378,7 +385,7 @@ class MainWindow(QMainWindow):
                          None, "form", True,
                          tip="Shade fillable form fields in light blue")
         self.a_forms.setChecked(self.settings.get("show_forms", True))
-        self.doc_actions = [self.a_reload, self.a_close, self.a_print, self.a_props, self.a_selall,
+        self.doc_actions = [self.a_reload, self.a_close, self.a_close_all, self.a_close_others, self.a_print, self.a_props, self.a_selall,
                             self.a_find, self.a_zin, self.a_zout, self.a_actual, self.a_fitpage,
                             self.a_fitwidth, self.a_single, self.a_cont, self.a_facing, self.a_rot_cw,
                             self.a_rot_ccw, self.a_hand, self.a_select, self.a_zbox, self.a_first,
@@ -419,6 +426,7 @@ class MainWindow(QMainWindow):
         self.recent_menu = m.addMenu("Open &Recent")
         m.addAction(self.a_reload)
         m.addAction(self.a_close)
+        m.addAction(self.a_close_all)
         m.addSeparator()
         m.addAction(self.a_save)
         m.addAction(self.a_save_as)
@@ -1435,11 +1443,13 @@ class MainWindow(QMainWindow):
     # ======================================================================
     # Workflow
     # ======================================================================
-    def _show_in_folder(self):
-        ctx = self._ctx()
-        if not ctx:
-            return
-        path = os.path.normpath(ctx.path)
+    def _show_in_folder(self, path=None):
+        if not path:
+            ctx = self._ctx()
+            if not ctx:
+                return
+            path = ctx.path
+        path = os.path.normpath(path)
         try:
             if _sys.platform == "win32":
                 subprocess.Popen(["explorer", "/select,", path])
@@ -1735,6 +1745,53 @@ class MainWindow(QMainWindow):
         v.cursorInfo.connect(lambda info: cur() and self._cursor(info))
         v.annotationsChanged.connect(lambda: cur() and self._update_ui())
         v.toolChanged.connect(lambda name: cur() and self._sync_tool(name))
+
+    def close_all_tabs(self):
+        """Close every tab, asking about unsaved work one file at a time.
+
+        Cancel on any file stops the whole operation, leaving that file and
+        the ones not yet reached still open - nothing is discarded silently.
+        """
+        while self.tabs.count():
+            before = self.tabs.count()
+            self.close_tab(self.tabs.count() - 1)
+            if self.tabs.count() == before:      # the user pressed Cancel
+                return
+
+    def close_other_tabs(self, keep_index=None):
+        if keep_index is None or keep_index is False:
+            keep_index = self.tabs.currentIndex()
+        keep = self.tabs.widget(keep_index)
+        i = self.tabs.count() - 1
+        while i >= 0:
+            if self.tabs.widget(i) is not keep:
+                before = self.tabs.count()
+                self.close_tab(i)
+                if self.tabs.count() == before:  # Cancel stops the sweep
+                    return
+            i -= 1
+
+    def _tab_bar_menu(self, pos):
+        bar = self.tabs.tabBar()
+        index = bar.tabAt(pos)
+        if index < 0:
+            return
+        menu = QMenu(self.window())
+        act_close = menu.addAction("Close")
+        act_others = menu.addAction("Close Others")
+        act_all = menu.addAction("Close All")
+        act_others.setEnabled(self.tabs.count() > 1)
+        menu.addSeparator()
+        act_folder = menu.addAction("Show in Folder")
+        chosen = menu.exec(bar.mapToGlobal(pos))
+        if chosen is act_close:
+            self.close_tab(index)
+        elif chosen is act_others:
+            self.close_other_tabs(index)
+        elif chosen is act_all:
+            self.close_all_tabs()
+        elif chosen is act_folder:
+            self._show_in_folder(self.tabs.widget(index).ctx.path)
 
     def close_tab(self, index):
         if index < 0:
