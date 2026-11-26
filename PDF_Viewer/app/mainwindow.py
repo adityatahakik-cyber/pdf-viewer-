@@ -4,9 +4,9 @@ from PySide6.QtCore import Qt, Signal, QSize, QTimer, QByteArray, QRectF, QUrl
 from PySide6.QtGui import QAction, QKeySequence, QActionGroup, QIntValidator, QImage, QPainter, QPixmap, QColor, QIcon, QDesktopServices
 from PySide6.QtWidgets import (QMainWindow, QWidget, QTabWidget, QStackedWidget, QToolBar, QLabel,
                                QLineEdit, QComboBox, QFileDialog, QMessageBox, QInputDialog, QVBoxLayout,
-                               QHBoxLayout, QFrame, QPushButton, QListWidget, QListWidgetItem, QDialog,
+                               QHBoxLayout, QFrame, QPushButton, QToolButton, QListWidget, QListWidgetItem, QDialog,
                                QFormLayout, QDialogButtonBox, QTextBrowser, QApplication, QProgressDialog,
-                               QGroupBox, QSizePolicy)
+                               QGroupBox, QSizePolicy, QMenu)
 from PySide6.QtPrintSupport import QPrinter, QPrintDialog, QAbstractPrintDialog
 
 from . import icons
@@ -168,6 +168,16 @@ class MainWindow(QMainWindow):
         self.tabs.setDocumentMode(False)
         self.tabs.setElideMode(Qt.TextElideMode.ElideMiddle)
         self.tabs.tabCloseRequested.connect(self.close_tab)
+        # A Close All button at the end of the tab row, shown once a second
+        # document is open - one tab needs no sweep.
+        self._close_all_btn = QToolButton()
+        self._close_all_btn.setObjectName("CloseAllTabs")
+        self._close_all_btn.setText("Close All")
+        self._close_all_btn.setToolTip("Close every open document (Ctrl+Shift+W)")
+        self._close_all_btn.clicked.connect(lambda: self.close_all_tabs())
+        self._close_all_btn.hide()
+        self.tabs.setCornerWidget(self._close_all_btn,
+                                  Qt.Corner.TopRightCorner)
         self.tabs.tabBar().setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self.tabs.tabBar().customContextMenuRequested.connect(self._tab_bar_menu)
         self.tabs.currentChanged.connect(self._tab_changed)
@@ -1794,8 +1804,9 @@ class MainWindow(QMainWindow):
             self._show_in_folder(self.tabs.widget(index).ctx.path)
 
     def close_tab(self, index):
+        """Close one tab; returns True if it closed, False if the user kept it."""
         if index < 0:
-            return
+            return False
         tab = self.tabs.widget(index)
         if tab.ctx.dirty:
             resp = QMessageBox.question(self.window(), APP_NAME,
@@ -1804,13 +1815,13 @@ class MainWindow(QMainWindow):
                 | QMessageBox.StandardButton.Cancel,
                 QMessageBox.StandardButton.Save)
             if resp == QMessageBox.StandardButton.Cancel:
-                return
+                return False
             if resp == QMessageBox.StandardButton.Save:
                 try:
                     tab.ctx.save()
                 except Exception as e:
                     QMessageBox.warning(self.window(), APP_NAME, "Save failed: %s" % e)
-                    return
+                    return False
         self.settings.set_file_state(tab.ctx.path, tab.view.state())
         self.tabs.removeTab(index)
         tab.shutdown()
@@ -1820,6 +1831,7 @@ class MainWindow(QMainWindow):
             self._refresh_recent()
         self._update_ui()
 
+        return True
     def reload_current(self):
         t = self.tab()
         if not t:
@@ -1905,6 +1917,8 @@ class MainWindow(QMainWindow):
         # Light the fit that is actually in force. fit_mode is cleared as soon
         # as the user zooms by any other means, so none of them stays lit
         # while showing a zoom that is no longer a fit.
+        self._close_all_btn.setVisible(self.tabs.count() >= 2)
+        self.a_close_all.setEnabled(self.tabs.count() >= 1)
         self.a_fitpage.setChecked(v.fit_mode == "page")
         self.a_fitwidth.setChecked(v.fit_mode == "width")
         self.a_actual.setChecked(v.fit_mode is None and abs(v.zoom - 1.0) < 0.005)

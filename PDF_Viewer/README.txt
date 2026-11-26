@@ -19,7 +19,11 @@ WHAT IT DOES
 ------------
 Phase 1 - Viewing
   Open PDF, XPS, EPUB, CBZ, FB2 and MOBI files
-  Several documents open at once in tabs
+  Several documents open at once in tabs; with two or more open, a Close All
+  button sits at the right end of the tab row (also File > Close All,
+  Ctrl+Shift+W, or right-click a tab for Close Others). Closing asks about
+  each file with unsaved markup; Cancel stops the sweep with that file and
+  the rest still open
   Pages render in background processes, so the window never freezes
   Zoom with Ctrl + mouse wheel, fit width, fit page, actual size, marquee zoom
   Single page, continuous and two-page spreads

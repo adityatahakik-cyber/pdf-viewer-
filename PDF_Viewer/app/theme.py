@@ -254,6 +254,16 @@ QPushButton#TaskLink:hover { color: #428EFF; text-decoration: underline; }
 #Heading { color: #215DC6; font-size: 10pt; font-weight: bold; }
 /* A real button, not a bare glyph: it has a border and a raised face at
    rest, so it reads as something you can press. */
+QToolButton#CloseAllTabs { border: 1px solid #919B9C; border-bottom: none;
+    border-top-left-radius: 3px; border-top-right-radius: 3px;
+    padding: 2px 10px 1px 10px; margin-right: 2px; color: #1B3A68;
+    background: qlineargradient(x1:0, y1:0, x2:0, y2:1,
+        stop:0 #FDFDFB, stop:1 #E2E1D4); }
+QToolButton#CloseAllTabs:hover { color: #FFFFFF; border-color: #B8372A;
+    background: qlineargradient(x1:0, y1:0, x2:0, y2:1,
+        stop:0 #F08A78, stop:1 #D8402C); }
+QToolButton#CloseAllTabs:pressed { color: #FFFFFF;
+    background: #B8372A; }
 QToolButton#TaskClose { border: 1px solid #7F9DB9; border-radius: 2px;
     color: #1B3A68; font-weight: bold; padding: 0px;
     background: qlineargradient(x1:0, y1:0, x2:0, y2:1,
