@@ -1,11 +1,48 @@
 import os
 import sys
 
-from PySide6.QtCore import Qt, QByteArray
+from PySide6.QtCore import Qt, QByteArray, QEvent, QTimer
 from PySide6.QtWidgets import QApplication
 from PySide6.QtNetwork import QLocalServer, QLocalSocket
 
 SERVER_NAME = "PDF_Viewer_%s" % (os.environ.get("USERNAME") or os.environ.get("USER") or "user")
+
+
+class ViewerApplication(QApplication):
+    """QApplication that accepts files from the operating system.
+
+    On macOS, "Open with", double-clicking a PDF, and dragging one onto the
+    Dock icon do not pass the file on the command line. The system sends a
+    file-open EVENT to the application instead. Without handling it the app
+    launches and silently ignores the file - which is exactly what happened.
+    Windows passes files in argv, so this event never fires there.
+    """
+
+    def __init__(self, argv):
+        super().__init__(argv)
+        self._open_handler = None
+        self._pending = []
+
+    def set_open_handler(self, fn):
+        """Called once the main window exists; flushes anything queued."""
+        self._open_handler = fn
+        if self._pending:
+            pending, self._pending = self._pending, []
+            # After the current startup work, not in the middle of it.
+            QTimer.singleShot(0, lambda: [fn(p) for p in pending])
+
+    def event(self, e):
+        if e.type() == QEvent.Type.FileOpen:
+            path = e.file() or e.url().toLocalFile()
+            if path:
+                # The event can arrive before the window is built, when the
+                # app is being launched BY the double-click itself.
+                if self._open_handler is None:
+                    self._pending.append(path)
+                else:
+                    self._open_handler(path)
+            return True
+        return super().event(e)
 
 
 def _send_to_running(files):
@@ -47,7 +84,7 @@ def run(args):
         except Exception:
             pass
     QApplication.setHighDpiScaleFactorRoundingPolicy(Qt.HighDpiScaleFactorRoundingPolicy.PassThrough)
-    app = QApplication([sys.argv[0]])
+    app = ViewerApplication(sys.argv)
     app.setApplicationName("PDF_Viewer")
     app.setOrganizationName("MECH")
     files = [a for a in args if not a.startswith("-")]
@@ -107,6 +144,7 @@ def run(args):
         else:
             top.showMaximized()
     server = _start_server(win.open_files)
+    app.set_open_handler(win.open_file)
     for f in files:
         win.open_file(f)
     if not files and settings.get("restore_session", True):

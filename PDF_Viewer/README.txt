@@ -308,7 +308,10 @@ macOS
 
   To make PDF_Viewer the default for PDFs: right-click any PDF in Finder,
   choose Get Info, set "Open with" to PDF_Viewer, then press "Change All".
-  The app has to have been opened once before macOS lists it.
+  The app has to have been opened once before macOS lists it. If it still
+  does not appear in the list, run this in Terminal and try again:
+
+      /System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -f /Applications/PDF_Viewer.app
 
 Settings are stored per user:
   Windows   %APPDATA%\PDF_Viewer
