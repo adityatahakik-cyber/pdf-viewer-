@@ -8,16 +8,36 @@ import re
 import queue as _queue
 from collections import OrderedDict
 
-try:
-    import pymupdf as fitz
-except ImportError:  # older PyMuPDF releases
-    import fitz
+class _LazyFitz:
+    """Loads the PDF engine the first time it is actually used.
 
-try:
-    fitz.TOOLS.mupdf_display_errors(False)
-    fitz.TOOLS.mupdf_display_warnings(False)
-except Exception:
-    pass
+    Importing it costs around three seconds of every launch (more through
+    Rosetta on a Mac), and none of it is needed until a document is opened.
+    Every user does `from .worker import fitz` and then attribute access,
+    which this forwards to the real module once loaded.
+    """
+
+    _mod = None
+
+    def _load(self):
+        if _LazyFitz._mod is None:
+            try:
+                import pymupdf as mod
+            except ImportError:      # older PyMuPDF releases
+                import fitz as mod
+            try:
+                mod.TOOLS.mupdf_display_errors(False)
+                mod.TOOLS.mupdf_display_warnings(False)
+            except Exception:
+                pass
+            _LazyFitz._mod = mod
+        return _LazyFitz._mod
+
+    def __getattr__(self, name):
+        return getattr(self._load(), name)
+
+
+fitz = _LazyFitz()
 
 
 def view_matrix(rect, scale, rot):

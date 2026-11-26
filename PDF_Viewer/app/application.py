@@ -145,6 +145,18 @@ def run(args):
             top.showMaximized()
     server = _start_server(win.open_files)
     app.set_open_handler(win.open_file)
+
+    def warm_up():
+        # The engine and the render workers are deferred so the window can
+        # appear first; load them now, before the user opens anything.
+        try:
+            from .worker import fitz
+            if hasattr(fitz, "_load"):
+                fitz._load()
+            win.pool.ensure_started()
+        except Exception:
+            pass
+    QTimer.singleShot(400, warm_up)
     for f in files:
         win.open_file(f)
     if not files and settings.get("restore_session", True):

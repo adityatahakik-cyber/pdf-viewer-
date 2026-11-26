@@ -8,7 +8,20 @@ Everything runs locally with PyMuPDF and numpy. Nothing is sent anywhere.
 """
 import os
 
-import numpy as np
+class _LazyNumpy:
+    """numpy, loaded on first use: importing it costs real launch time and
+    it is only needed for revision comparison."""
+
+    _mod = None
+
+    def __getattr__(self, name):
+        if _LazyNumpy._mod is None:
+            import numpy
+            _LazyNumpy._mod = numpy
+        return getattr(_LazyNumpy._mod, name)
+
+
+np = _LazyNumpy()
 
 from .worker import fitz
 

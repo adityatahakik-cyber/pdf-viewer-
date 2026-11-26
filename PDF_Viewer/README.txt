@@ -6,6 +6,15 @@ No internet connection is used at any time. Nothing is sent anywhere.
 Publisher: MECH
 
 
+STARTING UP
+-----------
+The window appears first; the PDF engine and the render helpers load behind
+it in the first moment after. On Windows this makes launch feel immediate.
+On a Mac the very first launch after a download is still slow, because macOS
+checks the whole app once (and on Apple Silicon translates it once); from
+the second launch it is quick.
+
+
 WHAT IT DOES
 ------------
 Phase 1 - Viewing
@@ -306,7 +315,9 @@ macOS
   Privacy & Security, scroll down, and press "Open Anyway". Removing that
   prompt for good needs a paid Apple Developer account.
 
-  To make PDF_Viewer the default for PDFs: right-click any PDF in Finder,
+  To make PDF_Viewer the default for PDFs: open PDF_Viewer and choose
+  Edit > Make Default PDF App. It asks macOS directly and tells you plainly
+  whether macOS agreed. The manual route also works: right-click any PDF in Finder,
   choose Get Info, set "Open with" to PDF_Viewer, then press "Change All".
   The app has to have been opened once before macOS lists it. If it still
   does not appear in the list, run this in Terminal and try again:

@@ -13,7 +13,7 @@ from collections import OrderedDict
 
 from PySide6.QtCore import QObject, QThread, QTimer, Signal
 
-from .worker import Engine, worker_main
+from .worker import Engine, worker_main, fitz
 
 PRIO_VISIBLE, PRIO_SEARCH, PRIO_BACKGROUND = 0, 1, 2
 IN_FLIGHT_PER_WORKER = 2
@@ -27,6 +27,7 @@ class _Listener(QThread):
         self.q = q
 
     def run(self):
+        fitz._load() if hasattr(fitz, "_load") else None
         while True:
             try:
                 msg = self.q.get()
@@ -54,7 +55,20 @@ class RenderPool(QObject):
         self._local_timer.setSingleShot(True)
         self._local_timer.setInterval(0)
         self._local_timer.timeout.connect(self._run_local)
-        n = workers or max(1, min(4, (os.cpu_count() or 2) - 1))
+        self._want = workers or max(1, min(4, (os.cpu_count() or 2) - 1))
+        self._started = False
+
+    def ensure_started(self):
+        """Spawn the worker processes if they are not up yet.
+
+        Spawning at construction added over a second to every launch before
+        the window appeared. Now the window shows first and calls this in the
+        background; a submit that beats it starts the workers itself.
+        """
+        if self._started:
+            return
+        self._started = True
+        n = self._want
         try:
             self._start(n)
         except Exception:
@@ -99,6 +113,7 @@ class RenderPool(QObject):
 
     def request(self, cid, prio, jobs, replace=True):
         """jobs: list of (key, job_dict) in the order they should run."""
+        self.ensure_started()
         q = self.queues[prio]
         if replace:
             for k in [k for k in q if k[0] == cid]:

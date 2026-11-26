@@ -371,6 +371,9 @@ class MainWindow(QMainWindow):
                                None, "folder")
         self.a_prefs = A("&Preferences...", self._show_prefs, "Ctrl+,", "prefs",
                          tip="Defaults, keyboard shortcuts and appearance")
+        self.a_default = A("Make De&fault PDF App...", self._make_default,
+                           None, None, False,
+                           tip="Make PDF_Viewer the app that opens PDF files")
         self.a_forms = A("Highlight &Form Fields", self._toggle_forms,
                          None, "form", True,
                          tip="Shade fillable form fields in light blue")
@@ -442,7 +445,7 @@ class MainWindow(QMainWindow):
         m = mb.addMenu("&Edit")
         for a in (self.a_undo, self.a_redo, None, self.a_copy, self.a_selall, None,
                   self.a_delete_annot, None, self.a_find, self.a_find_next, self.a_find_prev,
-                  None, self.a_prefs):
+                  None, self.a_default, self.a_prefs):
             m.addSeparator() if a is None else m.addAction(a)
         # No Markup menu: the Markup ribbon tab holds the same commands, and
         # two routes with the same name in the same place is clutter. The
@@ -1052,6 +1055,17 @@ class MainWindow(QMainWindow):
                                 "Created %d file%s in\n%s" %
                                 (len(outputs), "s" if len(outputs) != 1 else "",
                                  out_dir))
+
+    def _make_default(self):
+        from . import defaults
+        if not defaults.can_offer():
+            QMessageBox.information(self.window(), APP_NAME,
+                                    "Setting a default app is handled by the "
+                                    "operating system here.")
+            return
+        ok, msg = defaults.make_default(self.window())
+        box = QMessageBox.information if ok else QMessageBox.warning
+        box(self.window(), APP_NAME, msg)
 
     def _compress_dialog(self):
         ctx = self._ctx()

@@ -6,7 +6,20 @@ next to settings.json. Nothing leaves this computer.
 import os
 import time
 
-import numpy as np
+class _LazyNumpy:
+    """numpy, loaded on first use: importing it costs real launch time and
+    it is only needed for signature paper removal."""
+
+    _mod = None
+
+    def __getattr__(self, name):
+        if _LazyNumpy._mod is None:
+            import numpy
+            _LazyNumpy._mod = numpy
+        return getattr(_LazyNumpy._mod, name)
+
+
+np = _LazyNumpy()
 
 from PySide6.QtCore import Qt, QSize, QPointF, QRectF, QRect
 from PySide6.QtGui import QImage, QPixmap, QPainter, QColor, QIcon
