@@ -250,6 +250,24 @@ resolution settings matter and tidying alone does little. A PDF exported from
 CAD has almost no image data, so expect little change from any setting.
 
 
+FLAG NOTES ON DRAWINGS
+----------------------
+Sign and Stamp > Flag Note, or press B. Click to drop a numbered balloon
+against a dimension. Choose Circle, Square or Triangle, and a size.
+
+Numbering continues from the highest number already in the document, so
+reopening a drawing and adding more does not restart at 1. Double-click a
+balloon to change its label to anything you like - A1, B, 4a. Labels you type
+are skipped by the counter, so after 1, A1, 3 the next one is 4.
+
+The tool stays active so you can work down a drawing; press Esc to stop.
+Balloons are opaque, so they mask the linework under them, and they are
+written into the PDF as real content, so any reader shows them.
+
+While a flag note, signature, stamp or date tool is active, a faint preview
+follows the cursor showing exactly what will be placed and where.
+
+
 OCR FOR SCANNED DRAWINGS
 ------------------------
 Review > Make Scanned Pages Searchable adds an invisible text layer so you

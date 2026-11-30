@@ -280,6 +280,8 @@ class MainWindow(QMainWindow):
                         "Click a spot on the page and type a comment")
         self.a_signature = A("&Sign", vt("signature"), None, "signature", True,
                              "Click where your signature should go")
+        self.a_balloon = A("Flag &Note", vt("balloon"), "B", "balloon", True,
+                           tip="Place a numbered flag note against a dimension")
         self.a_date = A("&Date", vt("datestamp"), None, "datestamp", True,
                         "Click to place today's date")
         g2 = QActionGroup(self)
@@ -422,6 +424,7 @@ class MainWindow(QMainWindow):
             "stamp": self.a_stamp, "snapshot": self.a_snapshot,
             "note": self.a_note, "signature": self.a_signature,
             "datestamp": self.a_date,
+            "balloon": self.a_balloon,
         }
         self.context_actions = [self.a_copy, self.a_selall, None, self.a_hand, self.a_select, self.a_zbox,
                                 None, self.a_zin, self.a_zout, self.a_fitpage, self.a_fitwidth, None,
@@ -681,6 +684,25 @@ class MainWindow(QMainWindow):
         g.add_widget(self.sig_size_box, "Size")
         g = sp.add_group("Date")
         g.add_big(self.a_date, "Date")
+        g = sp.add_group("Flag note")
+        g.add_big(self.a_balloon, "Flag\nNote")
+        self.balloon_shape_box = QComboBox()
+        self.balloon_shape_box.setFixedWidth(self._uw(104))
+        for label, key in (("Circle", "circle"), ("Square", "square"),
+                           ("Triangle", "triangle")):
+            self.balloon_shape_box.addItem(label, key)
+        i = self.balloon_shape_box.findData(
+            self.settings.get("balloon_shape", "circle"))
+        self.balloon_shape_box.setCurrentIndex(max(0, i))
+        self.balloon_shape_box.currentIndexChanged.connect(self._balloon_changed)
+        g.add_widget(self.balloon_shape_box, "Shape")
+        self.balloon_size_box = QComboBox()
+        self.balloon_size_box.setFixedWidth(self._uw(104))
+        for label, pts in (("Small", 16.0), ("Medium", 22.0), ("Large", 30.0)):
+            self.balloon_size_box.addItem(label, pts)
+        self.balloon_size_box.setCurrentIndex(1)
+        self.balloon_size_box.currentIndexChanged.connect(self._balloon_changed)
+        g.add_widget(self.balloon_size_box, "Size")
         g = sp.add_group("Stamp")
         g.add_big(self.a_stamp)
         self.stamp_box = QComboBox()
@@ -794,6 +816,8 @@ class MainWindow(QMainWindow):
         "stamp": "Click where the stamp should go.",
         "signature": "Click where your signature should go.",
         "datestamp": "Click where today's date should go.",
+        "balloon": "Click to drop a flag note; it numbers itself. "
+                   "Double-click one to change its label. (Esc to stop)",
     }
 
     def _tool_hint(self):
@@ -827,6 +851,10 @@ class MainWindow(QMainWindow):
                     return
                 v.sig_path = path
                 v.sig_width = float(self.sig_size_box.currentData() or 160.0)
+                v.balloon_shape = self.balloon_shape_box.currentData() or "circle"
+                v.balloon_size = float(self.balloon_size_box.currentData() or 22.0)
+                # the markup colour already on the view; balloons follow it
+                v.balloon_color = getattr(v, "annot_color", "red")
                 v._sig_cache.pop(path, None)
             v.set_tool(name)
         v.setFocus()
@@ -838,6 +866,15 @@ class MainWindow(QMainWindow):
         if v is None: return
         name = self.color_box.currentData() or "red"
         v.annot_color = name
+
+    def _balloon_changed(self, *_):
+        shape = self.balloon_shape_box.currentData() or "circle"
+        self.settings.set("balloon_shape", shape)
+        v = self.view()
+        if v is not None:
+            v.balloon_shape = shape
+            v.balloon_size = float(self.balloon_size_box.currentData() or 22.0)
+            v.viewport().update()
 
     def _stamp_changed(self, _):
         v = self.view()

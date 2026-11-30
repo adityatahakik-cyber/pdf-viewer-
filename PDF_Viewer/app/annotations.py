@@ -33,12 +33,36 @@ TOOL_CLOUD = "cloud"
 TOOL_STAMP = "stamp"
 TOOL_SIGNATURE = "signature"
 TOOL_DATE = "datestamp"
+TOOL_BALLOON = "balloon"
+
+# Flag-note balloons: a label inside a shape, used to key notes to dimensions.
+BALLOON_SHAPES = ("circle", "square", "triangle")
+DEFAULT_BALLOON_SHAPE = "circle"
+DEFAULT_BALLOON_SIZE = 22.0          # points across, the drawn shape
+DEFAULT_BALLOON_COLOR = "red"
 
 TEXT_TOOLS = {TOOL_HIGHLIGHT, TOOL_UNDERLINE, TOOL_STRIKEOUT}
-CLICK_TOOLS = {TOOL_NOTE, TOOL_STAMP, TOOL_SIGNATURE, TOOL_DATE}
+CLICK_TOOLS = {TOOL_NOTE, TOOL_STAMP, TOOL_SIGNATURE, TOOL_DATE, TOOL_BALLOON}
 DRAG_TOOLS = {TOOL_TYPEWRITER, TOOL_LINE, TOOL_ARROW, TOOL_RECT, TOOL_ELLIPSE,
               TOOL_CLOUD}
 STROKE_TOOLS = {TOOL_PEN}
+
+def next_balloon_label(annots):
+    """The label to use for the next balloon.
+
+    Continues from the highest plain number already placed, so reopening a
+    drawing and adding more does not restart at 1. Labels the user has typed
+    (A1, B, "see note 4") are left out of the count.
+    """
+    highest = 0
+    for a in annots or []:
+        if a.get("kind") != TOOL_BALLOON:
+            continue
+        text = str(a.get("text", "")).strip()
+        if text.isdigit():
+            highest = max(highest, int(text))
+    return str(highest + 1)
+
 
 # ---- palette ----------------------------------------------------------------
 COLORS = {
@@ -114,6 +138,37 @@ def _point(t):
     return fitz.Point(*t)
 
 
+def _balloon_points(rect, shape):
+    """Outline points for a balloon; None means draw it as a circle."""
+    x0, y0, x1, y1 = rect
+    cx, cy = (x0 + x1) / 2.0, (y0 + y1) / 2.0
+    rx, ry = (x1 - x0) / 2.0, (y1 - y0) / 2.0
+    if shape == "square":
+        return [(x0, y0), (x1, y0), (x1, y1), (x0, y1)]
+    if shape == "triangle":
+        return [(cx, y0), (x1, y1), (x0, y1)]
+    return None
+
+
+BALLOON_INSET = {
+    "circle":   (0.70, 0.62, 0.50),
+    "square":   (0.86, 0.80, 0.50),
+    "triangle": (0.52, 0.42, 0.66),
+}
+
+
+def _balloon_text_rect(rect, shape):
+    """Same usable area as the on-screen painter uses, so a saved balloon
+    looks like the one that was drawn."""
+    x0, y0, x1, y1 = rect
+    w, h = x1 - x0, y1 - y0
+    fw, fh, cy = BALLOON_INSET.get(shape, BALLOON_INSET["circle"])
+    bw, bh = w * fw, h * fh
+    cx = x0 + w / 2.0
+    cyy = y0 + h * cy
+    return (cx - bw / 2.0, cyy - bh / 2.0, cx + bw / 2.0, cyy + bh / 2.0)
+
+
 def export_to_pdf(doc, annotations):
     """Write the annotations into the PyMuPDF document, grouped by page.
 
@@ -182,7 +237,7 @@ def _write_one(page, a, marker):
     author = a.get("author", "User")
     tagline = "%s:%s" % (marker, kind)
 
-    def finish(ann, extra=None):
+    def finish(ann, extra=None, record=True):
         # The comment text goes in the standard place so other PDF readers
         # show it; our marker goes in the subject. The text of a text box or
         # comment is already in place and is left alone (extra is None).
@@ -196,6 +251,11 @@ def _write_one(page, a, marker):
         ann.update()
         # Keep the exact record too, so reopening the file gives back
         # precisely what was drawn, whatever kind of markup it is.
+        # A companion annotation (the label inside a balloon) is tagged for
+        # cleanup but carries NO record: two records would read back as two
+        # separate pieces of markup on the next open.
+        if not record:
+            return
         try:
             record = {k: v for k, v in a.items() if not k.startswith("_")}
             blob = base64.b64encode(json.dumps(record).encode("utf-8")).decode("ascii")
@@ -262,6 +322,46 @@ def _write_one(page, a, marker):
         except Exception:
             pass
         finish(ann, text)
+    elif kind == TOOL_BALLOON:
+        # Drawn as real page content - a polygon (or circle) plus the label -
+        # so any reader shows it, not only this one.
+        rect = _rect(a["rect"])
+        shape = a.get("shape", DEFAULT_BALLOON_SHAPE)
+        col3 = COLORS.get(a.get("color", DEFAULT_BALLOON_COLOR), (0.9, 0.15, 0.15))
+        width = float(a.get("width", DEFAULT_LINE_WIDTH))
+        pts = _balloon_points((rect.x0, rect.y0, rect.x1, rect.y1), shape)
+        try:
+            if pts is None:
+                ann = page.add_circle_annot(rect)
+            else:
+                ann = page.add_polygon_annot([fitz.Point(px, py) for px, py in pts])
+            ann.set_colors(stroke=col3, fill=(1.0, 1.0, 1.0))
+            ann.set_border(width=width)
+            ann.set_opacity(float(a.get("opacity", 1.0)))
+            ann.update()
+            finish(ann, a.get("text", ""))
+        except Exception:
+            ann = page.add_freetext_annot(rect, a.get("text", ""), fontsize=11,
+                                          text_color=col3)
+            finish(ann, a.get("text", ""))
+        # the label, as its own text annotation centred in the shape
+        label = str(a.get("text", "")).strip()
+        if label:
+            tx0, ty0, tx1, ty1 = _balloon_text_rect(
+                (rect.x0, rect.y0, rect.x1, rect.y1), shape)
+            size = max(5.0, (ty1 - ty0) * 0.58)
+            while size > 4.0 and len(label) * size * 0.62 > (tx1 - tx0) * 0.86:
+                size -= 0.5
+            try:
+                t = page.add_freetext_annot(
+                    fitz.Rect(tx0, ty0, tx1, ty1), label,
+                    fontsize=size, text_color=col3,
+                    fill_color=None, align=fitz.TEXT_ALIGN_CENTER)
+                t.set_opacity(float(a.get("opacity", 1.0)))
+                t.update()
+                finish(t, label, record=False)
+            except Exception:
+                pass
     elif kind == TOOL_STAMP:
         rect = _rect(a["rect"])
         name = a.get("stamp", "DRAFT")

@@ -5,7 +5,7 @@ from collections import OrderedDict
 
 from PySide6.QtCore import Qt, Signal, QRectF, QPointF, QRect, QPoint, QSize, QTimer, QUrl
 from PySide6.QtGui import (QPainter, QColor, QPixmap, QImage, QPen, QDesktopServices,
-                           QGuiApplication, QPainterPath, QPolygonF, QFont)
+                           QGuiApplication, QPainterPath, QPolygonF, QFont, QBrush)
 from PySide6.QtWidgets import QAbstractScrollArea, QFrame, QRubberBand, QToolTip, QMenu
 
 from .pool import PRIO_VISIBLE, PRIO_BACKGROUND
@@ -13,7 +13,8 @@ from . import annotations as annots
 from .annotations import (TOOL_SELECT, TOOL_HAND, TOOL_ZOOMBOX, TOOL_HIGHLIGHT,
     TOOL_UNDERLINE, TOOL_STRIKEOUT, TOOL_NOTE, TOOL_TYPEWRITER, TOOL_PEN,
     TOOL_LINE, TOOL_ARROW, TOOL_RECT, TOOL_ELLIPSE, TOOL_CLOUD, TOOL_STAMP,
-    TOOL_SIGNATURE, TOOL_DATE,
+    TOOL_SIGNATURE, TOOL_DATE, TOOL_BALLOON, next_balloon_label,
+    DEFAULT_BALLOON_SHAPE, DEFAULT_BALLOON_SIZE, DEFAULT_BALLOON_COLOR,
     TEXT_TOOLS, CLICK_TOOLS, DRAG_TOOLS, STROKE_TOOLS, COLORS, STAMPS,
     STAMP_COLORS, HIGHLIGHT_OPACITY, AddAnnotation, DeleteAnnotation, make)
 
@@ -26,6 +27,60 @@ ZMIN, ZMAX = 0.05, 64.0
 SEL_FILL = QColor(49, 106, 197, 95)
 HIT_FILL = QColor(255, 214, 0, 110)
 HIT_CUR = QColor(255, 140, 0, 150)
+
+
+def balloon_polygon(rect, shape):
+    """The outline of a balloon, as points in the given rectangle.
+
+    One definition used by the on-screen painter, the hover preview and the
+    PDF export, so the three can never drift apart.
+    """
+    x0, y0, x1, y1 = rect
+    cx, cy = (x0 + x1) / 2.0, (y0 + y1) / 2.0
+    rx, ry = (x1 - x0) / 2.0, (y1 - y0) / 2.0
+    if shape == "square":
+        return [(x0, y0), (x1, y0), (x1, y1), (x0, y1)]
+    if shape == "triangle":
+        # Equilateral-looking, sitting on its base, with the label centred in
+        # the lower half where there is room for it.
+        return [(cx, y0), (x1, y1), (x0, y1)]
+    return None          # circle: drawn as an ellipse, not a polygon
+
+
+# How much of each shape's bounding box the label may actually use. A
+# triangle holds far less text than a square of the same size, and a label
+# that overflows its balloon is worse than a slightly small one.
+BALLOON_INSET = {
+    "circle":   (0.70, 0.62, 0.50),    # width frac, height frac, centre y
+    "square":   (0.86, 0.80, 0.50),
+    "triangle": (0.52, 0.42, 0.66),    # usable area sits low in the triangle
+}
+
+
+def balloon_text_rect(rect, shape):
+    """The box a label may occupy inside the shape, not the bounding box."""
+    x0, y0, x1, y1 = rect
+    w, h = x1 - x0, y1 - y0
+    fw, fh, cy = BALLOON_INSET.get(shape, BALLOON_INSET["circle"])
+    bw, bh = w * fw, h * fh
+    cx = x0 + w / 2.0
+    cyy = y0 + h * cy
+    return (cx - bw / 2.0, cyy - bh / 2.0, cx + bw / 2.0, cyy + bh / 2.0)
+
+
+def balloon_width_for(label, size, shape):
+    """How wide the balloon needs to be to hold this label.
+
+    A one-character balloon stays round; longer labels widen it rather than
+    shrinking the text to nothing.
+    """
+    n = max(1, len(str(label)))
+    if n <= 1:
+        return size
+    fw = BALLOON_INSET.get(shape, BALLOON_INSET["circle"])[0]
+    # roughly 0.62 em per character in a bold face
+    needed = n * size * 0.46 / fw
+    return max(size, min(size * 3.2, needed))
 
 
 def to_disp(x, y, w, h, rot):
@@ -68,6 +123,9 @@ class PdfView(QAbstractScrollArea):
         self.fit_mode = "page"
         self.mode = "single" if presentation else "continuous"
         self.rot = 0
+        self.balloon_shape = DEFAULT_BALLOON_SHAPE
+        self.balloon_size = DEFAULT_BALLOON_SIZE
+        self.balloon_color = DEFAULT_BALLOON_COLOR
         self.cur_page = 0
         self.tool = "select"
         self.margin = 0 if presentation else 12
@@ -552,6 +610,7 @@ class PdfView(QAbstractScrollArea):
             if self.reading_mode != "normal":
                 self._apply_reading_filter(p, vis_r)
             self._paint_overlays(p, pno, pr)
+        self._paint_placement_ghost(p)
         tile_jobs.sort(key=lambda t: t[0])
         visible_jobs = preview_jobs + [(k, j) for _, k, j in tile_jobs]
         bg = []
@@ -813,6 +872,8 @@ class PdfView(QAbstractScrollArea):
             p.drawEllipse(r)
         elif k == TOOL_CLOUD:
             self._draw_cloud(p, a, pno, pr, col, w)
+        elif k == TOOL_BALLOON:
+            self._draw_balloon(p, a, pno, pr, col, w)
         elif k == TOOL_STAMP:
             self._draw_stamp(p, a, pno, pr)
         elif k == TOOL_SIGNATURE:
@@ -823,6 +884,112 @@ class PdfView(QAbstractScrollArea):
                 p.drawPixmap(self.page_to_vp(pno, a["rect"], pr), pm, QRectF(pm.rect()))
 
         p.restore()
+
+    def _paint_placement_ghost(self, p):
+        """Show what a placement tool will drop, following the cursor.
+
+        Without this the user clicks blind and only then sees where the
+        stamp, signature, date or flag note actually landed.
+        """
+        if self.tool not in self.PLACEMENT_TOOLS:
+            return
+        pos = getattr(self, "_last_mouse", None)
+        if pos is None or not self.viewport().rect().contains(pos.toPoint()):
+            return
+        hit = self.vp_to_page(pos)
+        if not hit:
+            return
+        pno, x, y = hit
+        pr = self.rects[pno] if 0 <= pno < len(self.rects) else None
+        if pr is None:
+            return
+        p.save()
+        p.setOpacity(0.55)
+        try:
+            if self.tool == TOOL_BALLOON:
+                d = float(self.balloon_size)
+                label = next_balloon_label(self.ctx.annotations)
+                bw = balloon_width_for(label, d, self.balloon_shape)
+                ghost = {"kind": TOOL_BALLOON, "page": pno,
+                         "rect": (x - bw / 2, y - d / 2, x + bw / 2, y + d / 2),
+                         "text": label, "shape": self.balloon_shape,
+                         "color": self.balloon_color,
+                         "width": self.annot_width}
+                self._draw_balloon(p, ghost, pno, pr,
+                                   QColor(*[int(c * 255) for c in
+                                            COLORS.get(self.balloon_color,
+                                                       (0.9, 0.15, 0.15))]),
+                                   self.annot_width)
+            elif self.tool == TOOL_SIGNATURE:
+                pm = self._sig_pixmap(self.sig_path)
+                if pm is not None:
+                    pw, ph = self.ctx.sizes[pno]
+                    w = min(float(self.sig_width), pw * 0.9)
+                    h = w * pm.height() / max(1, pm.width())
+                    r = self.page_to_vp(pno, (x - w / 2, y - h / 2,
+                                              x + w / 2, y + h / 2), pr)
+                    p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
+                    p.drawPixmap(r, pm, QRectF(pm.rect()))
+            elif self.tool == TOOL_DATE:
+                from datetime import date
+                text = date.today().strftime(self.date_format)
+                self._draw_ghost_text(p, pno, pr, x, y, text, 11)
+            elif self.tool == TOOL_STAMP:
+                ghost = {"kind": TOOL_STAMP, "page": pno,
+                         "rect": (x, y, x + 110, y + 30),
+                         "stamp": self.annot_stamp,
+                         "color_rgb": STAMP_COLORS.get(self.annot_stamp,
+                                                       (0.5, 0.5, 0.5))}
+                self._draw_stamp(p, ghost, pno, pr)
+        except Exception:
+            # A preview must never break painting the page itself.
+            pass
+        p.restore()
+
+    def _draw_ghost_text(self, p, pno, pr, x, y, text, pt):
+        r = self.page_to_vp(pno, (x, y - 8, x + 110, y + 10), pr)
+        f = p.font()
+        f.setPointSizeF(max(5.0, pt * self._scale() / self._ppp()))
+        p.setFont(f)
+        p.setPen(QPen(QColor(0, 0, 0)))
+        p.drawText(r, Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft, text)
+
+    def _draw_balloon(self, p, a, pno, pr, col, w):
+        r = self.page_to_vp(pno, a["rect"], pr)
+        shape = a.get("shape", DEFAULT_BALLOON_SHAPE)
+        pen_w = max(1.2, w * self._scale() / self._ppp())
+        p.setPen(QPen(col, pen_w))
+        # Opaque: a flag note must mask the linework under it, the way a
+        # balloon on a paper drawing does.
+        p.setBrush(QBrush(QColor(255, 255, 255)))
+        pts = balloon_polygon((r.left(), r.top(), r.right(), r.bottom()), shape)
+        if pts is None:
+            p.drawEllipse(r)
+        else:
+            p.drawPolygon(QPolygonF([QPointF(px, py) for px, py in pts]))
+        text = str(a.get("text", ""))
+        if not text:
+            return
+        tx0, ty0, tx1, ty1 = balloon_text_rect(
+            (r.left(), r.top(), r.right(), r.bottom()), shape)
+        box = QRectF(tx0, ty0, tx1 - tx0, ty1 - ty0)
+        f = p.font()
+        # Fit the label inside the shape's usable area, however many
+        # characters it has - never outside the outline.
+        size = max(4.0, box.height() * 0.92)
+        f.setPointSizeF(size)
+        f.setBold(True)
+        p.setFont(f)
+        guard = 0
+        while size > 3.0 and guard < 60 and (
+                p.fontMetrics().horizontalAdvance(text) > box.width()
+                or p.fontMetrics().height() > box.height() * 1.15):
+            size -= 0.5
+            guard += 1
+            f.setPointSizeF(size)
+            p.setFont(f)
+        p.setPen(QPen(col))
+        p.drawText(box, Qt.AlignmentFlag.AlignCenter, text)
 
     def _sig_pixmap(self, path):
         if not path:
@@ -918,7 +1085,8 @@ class PdfView(QAbstractScrollArea):
             x, y = a["point"]
             r = self.page_to_vp(pno, (x, y, x, y), pr)
             return QRectF(r.left(), r.top() - 18, 18, 18)
-        if k in (TOOL_RECT, TOOL_ELLIPSE, TOOL_TYPEWRITER, TOOL_STAMP, TOOL_SIGNATURE):
+        if k in (TOOL_RECT, TOOL_ELLIPSE, TOOL_TYPEWRITER, TOOL_STAMP,
+                 TOOL_SIGNATURE, TOOL_BALLOON):
             return self.page_to_vp(pno, a["rect"], pr)
         if k in (TOOL_LINE, TOOL_ARROW):
             x1, y1 = a["p1"]; x2, y2 = a["p2"]
@@ -1316,9 +1484,15 @@ class PdfView(QAbstractScrollArea):
         w = self.ctx.words(hit[0])[idx]
         return w[0] <= hit[1] <= w[2] and w[1] <= hit[2] <= w[3]
 
+    PLACEMENT_TOOLS = (TOOL_BALLOON, TOOL_STAMP, TOOL_SIGNATURE, TOOL_DATE)
+
     def mouseMoveEvent(self, e):
         pos = e.position()
         self._last_mouse = pos
+        # A placement tool shows a ghost of what will be dropped, so the user
+        # can line it up before committing instead of clicking blind.
+        if self.tool in self.PLACEMENT_TOOLS:
+            self.viewport().update()
         hit = self.vp_to_page(pos)
         if hit:
             self.cursorInfo.emit((hit[0], hit[1] * 25.4 / 72, hit[2] * 25.4 / 72))
@@ -1446,6 +1620,9 @@ class PdfView(QAbstractScrollArea):
                     self.viewport().update()
 
     def leaveEvent(self, e):
+        if self.tool in self.PLACEMENT_TOOLS:
+            self._last_mouse = None
+            self.viewport().update()
         self.cursorInfo.emit(None)
         super().leaveEvent(e)
 
@@ -1589,6 +1766,22 @@ class PdfView(QAbstractScrollArea):
             self._add_annot(make(TOOL_TYPEWRITER, pno, rect=(x, y - 8, x + 110, y + 10),
                                  text=text, color="black", fontsize=11))
             self.set_tool(TOOL_SELECT)
+            return
+        if self.tool == TOOL_BALLOON:
+            d = float(self.balloon_size)
+            _widen = True
+            # Numbering runs across the whole document, not per page, so a
+            # flag note is unique in the drawing set.
+            label = next_balloon_label(self.ctx.annotations)
+            bw = balloon_width_for(label, d, self.balloon_shape) if _widen else d
+            self._add_annot(make(TOOL_BALLOON, pno,
+                                 rect=(x - bw / 2, y - d / 2, x + bw / 2, y + d / 2),
+                                 text=label,
+                                 shape=self.balloon_shape,
+                                 color=self.balloon_color,
+                                 width=self.annot_width))
+            # Stay on the tool: flag notes come in runs, and Esc exits.
+            self.viewport().update()
             return
         if self.tool == TOOL_STAMP:
             w, h = 110, 30
@@ -1743,9 +1936,20 @@ class PdfView(QAbstractScrollArea):
     def _prompt_text(self, item):
         # inline dialog for free-text and sticky note
         from PySide6.QtWidgets import QInputDialog
-        title = "Text" if item.get("kind") == TOOL_TYPEWRITER else "Comment"
-        text, ok = QInputDialog.getMultiLineText(self, title, "%s:" % title,
-                                                 item.get("text", ""))
+        kind = item.get("kind")
+        if kind == TOOL_BALLOON:
+            title = "Flag note"
+        else:
+            title = "Text" if kind == TOOL_TYPEWRITER else "Comment"
+        if kind == TOOL_BALLOON:
+            # One short label, not a paragraph: a single line box, and the
+            # existing value selected so typing replaces it.
+            text, ok = QInputDialog.getText(self, title, "Label:",
+                                            text=item.get("text", ""))
+            text = text.strip()
+        else:
+            text, ok = QInputDialog.getMultiLineText(self, title, "%s:" % title,
+                                                     item.get("text", ""))
         if ok:
             item["text"] = text
             self.ctx.dirty = True

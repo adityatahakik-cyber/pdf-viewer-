@@ -193,21 +193,68 @@ def d_actual(p):
 
 
 def d_hand(p):
-    path = QPainterPath()
-    for x, y, w, h in ((7.2, 4.5, 3, 11), (10.2, 2.5, 3, 12), (13.2, 3.5, 3, 11), (16.2, 6, 2.8, 10)):
-        sub = QPainterPath()
-        sub.addRoundedRect(QRectF(x, y, w, h), 1.4, 1.4)
-        path = path.united(sub)
-    palm = QPainterPath()
-    palm.addRoundedRect(QRectF(7.2, 10, 11.8, 11.5), 3.5, 3.5)
-    path = path.united(palm)
+    """An open hand, drawn as separate fingers over a palm.
+
+    The old one merged everything into a single outline, which lost the
+    finger separations and read as a blob at ribbon size. Each finger is
+    stroked in its own right here, so the shape stays legible at 22px.
+    """
+    skin = lin(0, 3, 0, 22, (0, "#FFEAD2"), (1, "#EFBC84"))
+    edge = pen("#8A5A2B", 1.0)
+
+    # Thumb first, so the palm overlaps its root rather than the other way
+    # round - that join is what reads as a thumb instead of a stuck-on lump.
     thumb = QPainterPath()
-    thumb.moveTo(7.6, 12.5); thumb.lineTo(4.2, 9.6); thumb.cubicTo(2.6, 8.4, 1.4, 10.4, 2.8, 11.8)
-    thumb.lineTo(7.6, 18); thumb.closeSubpath()
-    path = path.united(thumb)
-    p.setPen(pen("#6B4A26", 1))
-    p.setBrush(lin(0, 2, 0, 22, (0, "#FFF2E0"), (1, "#F4C995")))
-    p.drawPath(path)
+    thumb.moveTo(8.2, 11.6)
+    thumb.cubicTo(5.6, 11.0, 2.2, 12.6, 2.2, 15.0)
+    thumb.cubicTo(2.2, 17.2, 5.0, 17.8, 7.2, 18.2)
+    thumb.lineTo(9.6, 17.0)
+    thumb.closeSubpath()
+    p.setPen(edge)
+    p.setBrush(skin)
+    p.drawPath(thumb)
+
+    # fingers: drawn individually so the gaps between them stay visible
+    for x, y, w, h in ((7.0, 3.2, 3.0, 10.4),
+                       (10.1, 1.9, 3.0, 11.7),
+                       (13.2, 2.9, 3.0, 10.7),
+                       (16.3, 5.4, 2.8, 8.4)):
+        f = QPainterPath()
+        f.addRoundedRect(QRectF(x, y, w, h), w / 2.0, w / 2.0)
+        p.setPen(edge)
+        p.setBrush(skin)
+        p.drawPath(f)
+
+    # palm last: covers the finger roots and the thumb joint
+    palm = QPainterPath()
+    palm.addRoundedRect(QRectF(6.9, 10.8, 12.0, 10.4), 4.0, 4.0)
+    p.setPen(edge)
+    p.setBrush(skin)
+    p.drawPath(palm)
+
+    # a soft crease, which is what makes it read as a palm and not a mitten
+    p.setPen(pen("#D7A471", 0.9))
+    p.setBrush(Qt.BrushStyle.NoBrush)
+    crease = QPainterPath()
+    crease.moveTo(8.8, 15.2)
+    crease.cubicTo(11.2, 16.6, 14.4, 16.6, 16.8, 15.4)
+    p.drawPath(crease)
+
+
+def d_balloon(p):
+    """A numbered flag note: a leader line up to a circled number."""
+    p.setPen(pen("#C62828", 1.4, Qt.PenCapStyle.RoundCap))
+    p.setBrush(Qt.BrushStyle.NoBrush)
+    p.drawLine(QPointF(4.5, 20.5), QPointF(10.5, 13.5))
+    p.setPen(pen("#C62828", 1.5))
+    p.setBrush(C("#FFFFFF"))
+    p.drawEllipse(QRectF(9.0, 3.0, 12.4, 12.4))
+    p.setPen(pen("#C62828", 1.0))
+    f = p.font()
+    f.setPointSizeF(7.6)
+    f.setBold(True)
+    p.setFont(f)
+    p.drawText(QRectF(9.0, 3.0, 12.4, 12.4), Qt.AlignmentFlag.AlignCenter, "1")
 
 
 def d_select(p):
@@ -1042,6 +1089,7 @@ def d_save_copy(p):
 
 PAINTERS.update({
     "signature": d_signature, "datestamp": d_datestamp, "prefs": d_prefs,
+    "balloon": d_balloon,
     "night": d_night, "sepia": d_sepia, "page_plain": d_page_plain,
     "cover": d_cover, "bookmark_add": d_bookmark_add, "folder": d_folder,
     "pin": d_pin, "save_copy": d_save_copy,
