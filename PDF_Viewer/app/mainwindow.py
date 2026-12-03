@@ -703,6 +703,16 @@ class MainWindow(QMainWindow):
         self.balloon_size_box.setCurrentIndex(1)
         self.balloon_size_box.currentIndexChanged.connect(self._balloon_changed)
         g.add_widget(self.balloon_size_box, "Size")
+        # What the NEXT balloon will be labelled. Editable, so letters are
+        # typed here rather than only by editing a balloon after placing it:
+        # type A1 and the run continues A2, A3...
+        self.balloon_label_edit = QLineEdit()
+        self.balloon_label_edit.setFixedWidth(self._uw(72))
+        self.balloon_label_edit.setToolTip(
+            "The label for the next flag note. Type letters if you want them "
+            "(A1, B, 4a); numbering then continues from what you typed.")
+        self.balloon_label_edit.editingFinished.connect(self._balloon_label_typed)
+        g.add_widget(self.balloon_label_edit, "Next")
         g = sp.add_group("Stamp")
         g.add_big(self.a_stamp)
         self.stamp_box = QComboBox()
@@ -866,6 +876,26 @@ class MainWindow(QMainWindow):
         if v is None: return
         name = self.color_box.currentData() or "red"
         v.annot_color = name
+
+    def _balloon_label_typed(self):
+        """Use what was typed for the next balloon, and continue from it."""
+        v = self.view()
+        if v is None:
+            return
+        v.balloon_next = self.balloon_label_edit.text().strip()
+        v.viewport().update()
+
+    def refresh_balloon_label(self):
+        """Show the label the next click will place."""
+        v = self.view()
+        if v is None or not hasattr(self, "balloon_label_edit"):
+            return
+        if self.balloon_label_edit.hasFocus():
+            return
+        try:
+            self.balloon_label_edit.setText(v.pending_balloon_label())
+        except Exception:
+            pass
 
     def _balloon_changed(self, *_):
         shape = self.balloon_shape_box.currentData() or "circle"
@@ -1954,6 +1984,7 @@ class MainWindow(QMainWindow):
         # Light the fit that is actually in force. fit_mode is cleared as soon
         # as the user zooms by any other means, so none of them stays lit
         # while showing a zoom that is no longer a fit.
+        self.refresh_balloon_label()
         self._close_all_btn.setVisible(self.tabs.count() >= 2)
         self.a_close_all.setEnabled(self.tabs.count() >= 1)
         self.a_fitpage.setChecked(v.fit_mode == "page")

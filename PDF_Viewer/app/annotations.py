@@ -47,21 +47,44 @@ DRAG_TOOLS = {TOOL_TYPEWRITER, TOOL_LINE, TOOL_ARROW, TOOL_RECT, TOOL_ELLIPSE,
               TOOL_CLOUD}
 STROKE_TOOLS = {TOOL_PEN}
 
-def next_balloon_label(annots):
+def _split_label(text):
+    """Split a label into its prefix and trailing number: A12 -> ('A', 12)."""
+    text = str(text).strip()
+    i = len(text)
+    while i > 0 and text[i - 1].isdigit():
+        i -= 1
+    if i == len(text):
+        return (text, None)        # no trailing number at all
+    return (text[:i], int(text[i:]))
+
+
+def next_balloon_label(annots, prefix=""):
     """The label to use for the next balloon.
 
-    Continues from the highest plain number already placed, so reopening a
-    drawing and adding more does not restart at 1. Labels the user has typed
-    (A1, B, "see note 4") are left out of the count.
+    Counts within the prefix the user is working in, so a run of A1, A2, A3
+    continues at A4 while plain 1, 2, 3 continues at 4. Labels with no
+    number at the end (a bare "NOTE") are left out of the counting.
     """
+    prefix = str(prefix or "")
     highest = 0
     for a in annots or []:
         if a.get("kind") != TOOL_BALLOON:
             continue
-        text = str(a.get("text", "")).strip()
-        if text.isdigit():
-            highest = max(highest, int(text))
-    return str(highest + 1)
+        pre, num = _split_label(a.get("text", ""))
+        if num is None or pre != prefix:
+            continue
+        highest = max(highest, num)
+    return "%s%d" % (prefix, highest + 1)
+
+
+def balloon_prefix_in_use(annots):
+    """The prefix of the most recently placed balloon, for continuing a run."""
+    for a in reversed(annots or []):
+        if a.get("kind") == TOOL_BALLOON:
+            pre, num = _split_label(a.get("text", ""))
+            if num is not None:
+                return pre
+    return ""
 
 
 # ---- palette ----------------------------------------------------------------

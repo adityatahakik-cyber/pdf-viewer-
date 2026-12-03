@@ -193,51 +193,57 @@ def d_actual(p):
 
 
 def d_hand(p):
-    """An open hand, drawn as separate fingers over a palm.
+    """An open hand in the flat emoji style, matching Noto's raised hand.
 
-    The old one merged everything into a single outline, which lost the
-    finger separations and read as a blob at ribbon size. Each finger is
-    stroked in its own right here, so the shape stays legible at 22px.
+    One silhouette in flat amber with short interior lines marking the
+    fingers, rather than four separately outlined shapes - that is what
+    makes an emoji hand read as a hand at 22px instead of as a bundle of
+    rounded sticks.
     """
-    skin = lin(0, 3, 0, 22, (0, "#FFEAD2"), (1, "#EFBC84"))
-    edge = pen("#8A5A2B", 1.0)
+    fill = C("#FFCA28")
+    edge = pen("#B55E19", 0.85, Qt.PenCapStyle.RoundCap)
+    inner = pen("#E09A1E", 0.8, Qt.PenCapStyle.RoundCap)
 
-    # Thumb first, so the palm overlaps its root rather than the other way
-    # round - that join is what reads as a thumb instead of a stuck-on lump.
-    thumb = QPainterPath()
-    thumb.moveTo(8.2, 11.6)
-    thumb.cubicTo(5.6, 11.0, 2.2, 12.6, 2.2, 15.0)
-    thumb.cubicTo(2.2, 17.2, 5.0, 17.8, 7.2, 18.2)
-    thumb.lineTo(9.6, 17.0)
-    thumb.closeSubpath()
+    body = QPainterPath()
+    # four fingers across the top, as one scalloped silhouette
+    body.moveTo(5.0, 14.8)
+    body.cubicTo(5.0, 9.0, 5.3, 4.0, 7.3, 4.0)       # index, tallest at left
+    body.cubicTo(9.3, 4.0, 9.1, 8.6, 9.1, 11.4)
+    body.lineTo(9.3, 2.4)
+    body.cubicTo(9.3, 0.9, 12.2, 0.9, 12.2, 2.4)     # middle finger
+    body.lineTo(12.3, 11.2)
+    body.lineTo(12.5, 3.2)
+    body.cubicTo(12.5, 1.7, 15.3, 1.7, 15.3, 3.2)    # ring finger
+    body.lineTo(15.4, 11.6)
+    body.lineTo(15.7, 5.8)
+    body.cubicTo(15.7, 4.4, 18.2, 4.4, 18.2, 5.8)    # little finger
+    body.lineTo(18.3, 13.2)
+    # thumb sweeping down to the right, as on the emoji
+    body.cubicTo(19.5, 11.9, 21.5, 12.5, 21.3, 14.2)
+    body.cubicTo(21.1, 15.9, 18.5, 17.3, 17.3, 18.6)
+    # palm and wrist
+    body.cubicTo(15.7, 20.4, 14.1, 21.6, 11.6, 21.6)
+    body.cubicTo(7.4, 21.6, 5.0, 18.8, 5.0, 14.8)
+    body.closeSubpath()
     p.setPen(edge)
-    p.setBrush(skin)
-    p.drawPath(thumb)
+    p.setBrush(fill)
+    p.drawPath(body)
 
-    # fingers: drawn individually so the gaps between them stay visible
-    for x, y, w, h in ((7.0, 3.2, 3.0, 10.4),
-                       (10.1, 1.9, 3.0, 11.7),
-                       (13.2, 2.9, 3.0, 10.7),
-                       (16.3, 5.4, 2.8, 8.4)):
-        f = QPainterPath()
-        f.addRoundedRect(QRectF(x, y, w, h), w / 2.0, w / 2.0)
-        p.setPen(edge)
-        p.setBrush(skin)
-        p.drawPath(f)
-
-    # palm last: covers the finger roots and the thumb joint
-    palm = QPainterPath()
-    palm.addRoundedRect(QRectF(6.9, 10.8, 12.0, 10.4), 4.0, 4.0)
-    p.setPen(edge)
-    p.setBrush(skin)
-    p.drawPath(palm)
-
-    # a soft crease, which is what makes it read as a palm and not a mitten
-    p.setPen(pen("#D7A471", 0.9))
+    # the interior lines that separate the fingers
+    p.setPen(inner)
     p.setBrush(Qt.BrushStyle.NoBrush)
+    for x0, y0, y1 in ((9.2, 6.2, 12.2),
+                       (12.4, 4.6, 12.2),
+                       (15.5, 7.0, 12.4)):
+        seg = QPainterPath()
+        seg.moveTo(x0, y0)
+        seg.lineTo(x0, y1)
+        p.drawPath(seg)
+
+    # the crease at the base of the thumb
     crease = QPainterPath()
-    crease.moveTo(8.8, 15.2)
-    crease.cubicTo(11.2, 16.6, 14.4, 16.6, 16.8, 15.4)
+    crease.moveTo(16.8, 18.2)
+    crease.cubicTo(14.6, 17.0, 12.4, 15.0, 11.8, 12.6)
     p.drawPath(crease)
 
 

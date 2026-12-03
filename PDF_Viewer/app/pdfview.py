@@ -1,3 +1,4 @@
+import os
 """The page area: layout, zoom, tiled rendering, text selection, links, search hits."""
 import math
 import bisect
@@ -13,7 +14,7 @@ from . import annotations as annots
 from .annotations import (TOOL_SELECT, TOOL_HAND, TOOL_ZOOMBOX, TOOL_HIGHLIGHT,
     TOOL_UNDERLINE, TOOL_STRIKEOUT, TOOL_NOTE, TOOL_TYPEWRITER, TOOL_PEN,
     TOOL_LINE, TOOL_ARROW, TOOL_RECT, TOOL_ELLIPSE, TOOL_CLOUD, TOOL_STAMP,
-    TOOL_SIGNATURE, TOOL_DATE, TOOL_BALLOON, next_balloon_label,
+    TOOL_SIGNATURE, TOOL_DATE, TOOL_BALLOON, next_balloon_label, balloon_prefix_in_use,
     DEFAULT_BALLOON_SHAPE, DEFAULT_BALLOON_SIZE, DEFAULT_BALLOON_COLOR,
     TEXT_TOOLS, CLICK_TOOLS, DRAG_TOOLS, STROKE_TOOLS, COLORS, STAMPS,
     STAMP_COLORS, HIGHLIGHT_OPACITY, AddAnnotation, DeleteAnnotation, make)
@@ -124,6 +125,7 @@ class PdfView(QAbstractScrollArea):
         self.mode = "single" if presentation else "continuous"
         self.rot = 0
         self.balloon_shape = DEFAULT_BALLOON_SHAPE
+        self.balloon_next = ""          # typed by the user; blank = automatic
         self.balloon_size = DEFAULT_BALLOON_SIZE
         self.balloon_color = DEFAULT_BALLOON_COLOR
         self.cur_page = 0
@@ -885,6 +887,18 @@ class PdfView(QAbstractScrollArea):
 
         p.restore()
 
+    def pending_balloon_label(self):
+        """The label the next flag note will carry.
+
+        A label typed in the ribbon wins; otherwise it continues the run the
+        user is already in, keeping any letter prefix (A1 -> A2).
+        """
+        typed = (getattr(self, "balloon_next", "") or "").strip()
+        if typed:
+            return typed
+        prefix = balloon_prefix_in_use(self.ctx.annotations)
+        return next_balloon_label(self.ctx.annotations, prefix)
+
     def _paint_placement_ghost(self, p):
         """Show what a placement tool will drop, following the cursor.
 
@@ -900,7 +914,11 @@ class PdfView(QAbstractScrollArea):
         if not hit:
             return
         pno, x, y = hit
-        pr = self.rects[pno] if 0 <= pno < len(self.rects) else None
+        # The page's rect ON SCREEN, which already has the scroll offset and
+        # zoom applied. self.rects[pno] is the unscrolled layout rect, and
+        # using that drew the preview off-screen as soon as the page was
+        # scrolled or zoomed.
+        pr = self._page_rect_vp(pno)
         if pr is None:
             return
         p.save()
@@ -908,7 +926,7 @@ class PdfView(QAbstractScrollArea):
         try:
             if self.tool == TOOL_BALLOON:
                 d = float(self.balloon_size)
-                label = next_balloon_label(self.ctx.annotations)
+                label = self.pending_balloon_label()
                 bw = balloon_width_for(label, d, self.balloon_shape)
                 ghost = {"kind": TOOL_BALLOON, "page": pno,
                          "rect": (x - bw / 2, y - d / 2, x + bw / 2, y + d / 2),
@@ -941,9 +959,11 @@ class PdfView(QAbstractScrollArea):
                          "color_rgb": STAMP_COLORS.get(self.annot_stamp,
                                                        (0.5, 0.5, 0.5))}
                 self._draw_stamp(p, ghost, pno, pr)
-        except Exception:
-            # A preview must never break painting the page itself.
-            pass
+        except Exception as e:
+            # A preview must never break painting the page itself - but it
+            # must not fail silently either, or the feature just never
+            # appears and nothing says why.
+            print("placement preview failed:", type(e).__name__, e)
         p.restore()
 
     def _draw_ghost_text(self, p, pno, pr, x, y, text, pt):
@@ -1770,9 +1790,7 @@ class PdfView(QAbstractScrollArea):
         if self.tool == TOOL_BALLOON:
             d = float(self.balloon_size)
             _widen = True
-            # Numbering runs across the whole document, not per page, so a
-            # flag note is unique in the drawing set.
-            label = next_balloon_label(self.ctx.annotations)
+            label = self.pending_balloon_label()
             bw = balloon_width_for(label, d, self.balloon_shape) if _widen else d
             self._add_annot(make(TOOL_BALLOON, pno,
                                  rect=(x - bw / 2, y - d / 2, x + bw / 2, y + d / 2),
@@ -1780,7 +1798,11 @@ class PdfView(QAbstractScrollArea):
                                  shape=self.balloon_shape,
                                  color=self.balloon_color,
                                  width=self.annot_width))
+            # The typed label is used once; the run then continues from it
+            # automatically (type A1, get A2, A3...).
+            self.balloon_next = ""
             # Stay on the tool: flag notes come in runs, and Esc exits.
+            self.annotationsChanged.emit()
             self.viewport().update()
             return
         if self.tool == TOOL_STAMP:

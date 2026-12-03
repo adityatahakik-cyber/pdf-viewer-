@@ -255,10 +255,13 @@ FLAG NOTES ON DRAWINGS
 Sign and Stamp > Flag Note, or press B. Click to drop a numbered balloon
 against a dimension. Choose Circle, Square or Triangle, and a size.
 
-Numbering continues from the highest number already in the document, so
-reopening a drawing and adding more does not restart at 1. Double-click a
-balloon to change its label to anything you like - A1, B, 4a. Labels you type
-are skipped by the counter, so after 1, A1, 3 the next one is 4.
+The "Next" box in the ribbon shows the label the next click will place, and
+you can type over it. Type A1 and the run continues A2, A3, A4 - letters work
+anywhere in the label. Type a label with no number, such as NOTE, and it is
+placed exactly as typed. Numbering continues from the highest number already
+in the document for whatever prefix you are using, so reopening a drawing and
+adding more does not restart at 1. You can also double-click any balloon to
+change its label afterwards.
 
 The tool stays active so you can work down a drawing; press Esc to stop.
 Balloons are opaque, so they mask the linework under them, and they are
