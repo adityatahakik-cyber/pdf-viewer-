@@ -9,6 +9,8 @@ from PySide6.QtWidgets import (QMainWindow, QWidget, QTabWidget, QStackedWidget,
                                QGroupBox, QSizePolicy, QMenu)
 from PySide6.QtPrintSupport import QPrinter, QPrintDialog, QAbstractPrintDialog
 
+import numpy as np
+
 from . import icons
 from .document import DocContext, FILE_TYPES, paper_name
 from .panels import DocTab
@@ -19,6 +21,7 @@ from .worker import fitz
 from . import annotations as annots
 from .annotations import COLORS, STAMPS
 from . import page_ops
+from . import printing
 from . import dialogs
 from . import compare as cmp_mod
 from . import ocr as ocr_mod
@@ -2095,6 +2098,16 @@ class MainWindow(QMainWindow):
         if not t:
             return
         ctx, v = t.ctx, t.view
+        # How it should look on paper, before the printer is chosen: the
+        # driver cannot tell markup from linework, so these are ours to do.
+        opts = dialogs.PrintOptionsDialog(self.settings, self.window())
+        if opts.exec() != QDialog.DialogCode.Accepted:
+            return
+        opts.save_if_asked()
+        colour_mode = opts.colour_mode()
+        line_weight = opts.line_weight()
+        markup_black = opts.markup_black()
+
         printer = QPrinter(QPrinter.PrinterMode.HighResolution)
         printer.setDocName(ctx.name)
         printer.setFromTo(1, ctx.count)
@@ -2144,13 +2157,32 @@ class MainWindow(QMainWindow):
             z = dpi / 72 * f
             pix = page.get_pixmap(matrix=fitz.Matrix(z, z).prerotate(90 if turn else 0), alpha=False)
             img = QImage(pix.samples, pix.width, pix.height, pix.stride, QImage.Format.Format_RGB888)
+            if colour_mode != "colour" or line_weight != "normal":
+                arr = np.frombuffer(pix.samples, dtype=np.uint8).reshape(
+                    pix.height, pix.stride)[:, :pix.width * 3].reshape(
+                    pix.height, pix.width, 3)
+                arr = printing.prepare(arr, colour_mode, line_weight,
+                                       dpi=int(dpi),
+                                       colour_to_black=markup_black)
+                arr = np.ascontiguousarray(arr)
+                self._print_buf = arr        # keep alive while it is drawn
+                img = QImage(arr.data, arr.shape[1], arr.shape[0],
+                             arr.shape[1] * 3, QImage.Format.Format_RGB888)
             dw, dh = tw * f, th * f
             painter.drawImage(QRectF((aw - dw) / 2, (ah - dh) / 2, dw, dh), img)
             prog.setValue(k + 1)
             QApplication.processEvents()
         painter.end()
         prog.close()
-        self.st_msg.setText("Sent %d page%s to the printer." % (len(pages), "" if len(pages) == 1 else "s"))
+        self._print_buf = None
+        how = []
+        if colour_mode == "bw":
+            how.append("black and white")
+        if line_weight != "normal":
+            how.append("%s lines" % line_weight)
+        self.st_msg.setText("Sent %d page%s to the printer%s." % (
+            len(pages), "" if len(pages) == 1 else "s",
+            (" (%s)" % ", ".join(how)) if how else ""))
 
     def show_properties(self):
         t = self.tab()

@@ -13,6 +13,7 @@ from PySide6.QtWidgets import (QDialog, QVBoxLayout, QHBoxLayout, QLabel,
                                QFrame, QProgressDialog, QApplication)
 
 from . import icons
+from . import printing
 
 # ---------------------------------------------------------------------------
 # page-range helper used by several dialogs
@@ -814,3 +815,95 @@ class CompressDialog(QDialog):
 
     def open_after(self):
         return self.keep.isChecked()
+
+
+# ---------------------------------------------------------------------------
+# Print options
+# ---------------------------------------------------------------------------
+class PrintOptionsDialog(QDialog):
+    """How the page should be put on paper, before the printer is chosen.
+
+    These are things the printer driver cannot do well for a drawing: it
+    greyscales red markup into near-invisibility, and it has no idea that
+    thin linework needs help at a reduced scale.
+    """
+
+    def __init__(self, settings=None, parent=None):
+        super().__init__(parent)
+        self.setWindowTitle("Print")
+        self.setMinimumWidth(460)
+        self.settings = settings
+        get = (settings.get if settings is not None
+               else (lambda k, d=None: d))
+        lay = QVBoxLayout(self)
+
+        box = QGroupBox("Colour")
+        vl = QVBoxLayout(box)
+        self.colour_rb = QRadioButton("Print in colour")
+        self.bw_rb = QRadioButton("Print in black and white")
+        mode = get("print_colour_mode", "colour")
+        (self.bw_rb if mode == "bw" else self.colour_rb).setChecked(True)
+        vl.addWidget(self.colour_rb)
+        vl.addWidget(self.bw_rb)
+        self.black_markup = QCheckBox("Print coloured markup solid black")
+        self.black_markup.setChecked(bool(get("print_markup_black", True)))
+        self.black_markup.setToolTip(
+            "On: red and blue markup prints black, so it stays readable "
+            "beside the linework.\nOff: colours become grey by brightness, "
+            "closer to how they look on screen.")
+        vl.addWidget(self.black_markup)
+        note = QLabel("Greys and scanned shading keep their tone either way.")
+        note.setWordWrap(True)
+        note.setStyleSheet("color:#555; padding-left:18px;")
+        vl.addWidget(note)
+        lay.addWidget(box)
+
+        box = QGroupBox("Line weight")
+        g = QGridLayout(box)
+        g.addWidget(QLabel("Lines:"), 0, 0)
+        self.weight_box = QComboBox()
+        for label, key in printing.LINE_WEIGHT_LABELS:
+            self.weight_box.addItem(label, key)
+        i = self.weight_box.findData(get("print_line_weight", "normal"))
+        self.weight_box.setCurrentIndex(max(0, i))
+        g.addWidget(self.weight_box, 0, 1)
+        wn = QLabel("Thin lines on a drawing printed at a reduced scale can "
+                    "come out faint. This thickens them on paper only; the "
+                    "file is not changed.")
+        wn.setWordWrap(True)
+        wn.setStyleSheet("color:#555;")
+        g.addWidget(wn, 1, 1)
+        g.setColumnStretch(1, 1)
+        lay.addWidget(box)
+
+        self.remember = QCheckBox("Use these settings next time as well")
+        self.remember.setChecked(True)
+        lay.addWidget(self.remember)
+
+        bb = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok
+                              | QDialogButtonBox.StandardButton.Cancel)
+        bb.button(QDialogButtonBox.StandardButton.Ok).setText("Continue...")
+        bb.accepted.connect(self.accept)
+        bb.rejected.connect(self.reject)
+        lay.addWidget(bb)
+
+        self.colour_rb.toggled.connect(self._sync)
+        self._sync()
+
+    def _sync(self, *_):
+        self.black_markup.setEnabled(self.bw_rb.isChecked())
+
+    def colour_mode(self):
+        return "bw" if self.bw_rb.isChecked() else "colour"
+
+    def line_weight(self):
+        return self.weight_box.currentData() or "normal"
+
+    def markup_black(self):
+        return self.black_markup.isChecked()
+
+    def save_if_asked(self):
+        if self.settings is not None and self.remember.isChecked():
+            self.settings.set("print_colour_mode", self.colour_mode())
+            self.settings.set("print_line_weight", self.line_weight())
+            self.settings.set("print_markup_black", self.markup_black())

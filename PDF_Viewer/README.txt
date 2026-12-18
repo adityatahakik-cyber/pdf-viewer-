@@ -229,6 +229,24 @@ If the two files have different page counts, pages are still matched one to
 one and the extra pages are shown on their own, labelled.
 
 
+PRINTING DRAWINGS
+-----------------
+Print (Ctrl+P) asks how the page should go on paper before the printer is
+chosen:
+
+  Colour            print as it looks on screen
+  Black and white   with "Print coloured markup solid black" on, red and blue
+                    markup prints black so it stays readable beside the
+                    linework; with it off, colours become grey by brightness.
+                    Greys and scanned shading keep their tone either way.
+  Line weight       Normal, Medium or Heavy. Thin linework on a drawing
+                    printed at a reduced scale can come out faint; Medium and
+                    Heavy thicken it on paper only, and never change the file.
+
+The settings can be remembered for next time. Both work on the printed page,
+so they apply to the drawing and to markup alike.
+
+
 MAKING A PDF SMALLER
 --------------------
 Pages > Compress. Choose the file, then how hard to squeeze:
