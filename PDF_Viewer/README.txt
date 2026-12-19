@@ -229,6 +229,24 @@ If the two files have different page counts, pages are still matched one to
 one and the extra pages are shown on their own, labelled.
 
 
+TEXT BOXES AND MOVING MARKUP
+----------------------------
+Markup > Text, then drag a box. The box shows as a dashed outline while you
+drag it, so you can see the shape you are making. Type the text when asked.
+An empty box is not kept.
+
+Text size is set by the box beside Colour on the Markup tab. It applies to
+the next text box you draw, and to the one selected now, so a box can be
+resized after the fact. Any size can be typed, not only the listed ones.
+
+With the Select tool, every piece of markup can be dragged to move it, and
+has handles at its corners and sides to resize it - text boxes, rectangles,
+ellipses, stamps, signatures, flag notes, lines, arrows and pen marks alike.
+Ctrl+Z undoes a move or a resize in one step. A placed text box keeps a faint
+dotted outline on screen so you can find and grab it; that guide is never
+printed or saved into the PDF.
+
+
 PRINTING DRAWINGS
 -----------------
 Print (Ctrl+P) asks how the page should go on paper before the printer is
@@ -272,6 +290,11 @@ FLAG NOTES ON DRAWINGS
 ----------------------
 Sign and Stamp > Flag Note, or press B. Click to drop a numbered balloon
 against a dimension. Choose Circle, Square or Triangle, and a size.
+
+Colour is set by the box beside Shape on the Sign and Stamp tab. It is the
+flag note's own colour, separate from the Markup colour, so flag notes can
+stay red while the pen is blue. It changes the one selected now as well as
+the next one placed, and so does Shape.
 
 The "Next" box in the ribbon shows the label the next click will place, and
 you can type over it. Type A1 and the run continues A2, A3, A4 - letters work

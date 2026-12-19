@@ -579,6 +579,25 @@ class DeleteAnnotation:
             self.annots.insert(self.index, self.item)
 
 
+class GeometryChange:
+    """Moving or resizing a piece of markup, as one undoable step.
+
+    The geometry keys differ by kind (rect, point, p1/p2, strokes), so the
+    command just keeps the before and after values of whichever keys moved.
+    """
+
+    def __init__(self, item, before, after):
+        self.item = item
+        self.before = dict(before)
+        self.after = dict(after)
+
+    def do(self):
+        self.item.update(self.after)
+
+    def undo(self):
+        self.item.update(self.before)
+
+
 class EditText:
     def __init__(self, item, new_text):
         self.item = item

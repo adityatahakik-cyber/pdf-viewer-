@@ -629,6 +629,23 @@ class MainWindow(QMainWindow):
         self.color_box.setCurrentIndex(max(0, idx))
         self.color_box.currentIndexChanged.connect(self._color_changed)
         g.add_widget(self.color_box, "Colour")
+        # Text size: for the next text box, and for the one selected now.
+        self.text_size_box = QComboBox()
+        self.text_size_box.setEditable(True)
+        self.text_size_box.setFixedWidth(self._uw(72))
+        for pt in (8, 9, 10, 11, 12, 14, 16, 18, 20, 24, 28, 36, 48, 72):
+            self.text_size_box.addItem(str(pt), float(pt))
+        want = float(self.settings.get("text_size", 11))
+        i = self.text_size_box.findText(str(int(want)))
+        if i >= 0:
+            self.text_size_box.setCurrentIndex(i)
+        else:
+            self.text_size_box.setEditText(str(want))
+        self.text_size_box.setToolTip(
+            "Size of text boxes, in points. Changes the selected text box, "
+            "and is used for the next one you draw.")
+        self.text_size_box.currentTextChanged.connect(self._text_size_changed)
+        g.add_widget(self.text_size_box, "Text size")
 
         g = mk.add_group("Comments")
         g.add_big(self.a_note, "Comment")
@@ -716,6 +733,21 @@ class MainWindow(QMainWindow):
             "(A1, B, 4a); numbering then continues from what you typed.")
         self.balloon_label_edit.editingFinished.connect(self._balloon_label_typed)
         g.add_widget(self.balloon_label_edit, "Next")
+        # Its own colour, so flag notes can stay red while the pen is blue.
+        self.balloon_color_box = QComboBox()
+        self.balloon_color_box.setFixedWidth(self._uw(104))
+        for cname, rgb in COLORS.items():
+            pm = QPixmap(14, 14)
+            pm.fill(QColor(int(rgb[0] * 255), int(rgb[1] * 255), int(rgb[2] * 255)))
+            self.balloon_color_box.addItem(QIcon(pm), cname.capitalize(), cname)
+        i = self.balloon_color_box.findData(
+            self.settings.get("balloon_color", "red"))
+        self.balloon_color_box.setCurrentIndex(max(0, i))
+        self.balloon_color_box.setToolTip(
+            "Colour of flag notes. Changes the selected one, and is used for "
+            "the next one you place.")
+        self.balloon_color_box.currentIndexChanged.connect(self._balloon_changed)
+        g.add_widget(self.balloon_color_box, "Colour")
         g = sp.add_group("Stamp")
         g.add_big(self.a_stamp)
         self.stamp_box = QComboBox()
@@ -867,7 +899,12 @@ class MainWindow(QMainWindow):
                 v.balloon_shape = self.balloon_shape_box.currentData() or "circle"
                 v.balloon_size = float(self.balloon_size_box.currentData() or 22.0)
                 # the markup colour already on the view; balloons follow it
-                v.balloon_color = getattr(v, "annot_color", "red")
+                v.balloon_color = (self.balloon_color_box.currentData()
+                                   or "red")
+                try:
+                    v.text_size = float(str(self.text_size_box.currentText()))
+                except (ValueError, AttributeError):
+                    pass
                 v._sig_cache.pop(path, None)
             v.set_tool(name)
         v.setFocus()
@@ -879,6 +916,42 @@ class MainWindow(QMainWindow):
         if v is None: return
         name = self.color_box.currentData() or "red"
         v.annot_color = name
+
+    def _text_size_changed(self, *_):
+        """Apply the size to the next text box, and to the selected one."""
+        try:
+            pt = float(str(self.text_size_box.currentText()).strip())
+        except ValueError:
+            return
+        pt = max(4.0, min(400.0, pt))
+        self.settings.set("text_size", pt)
+        v = self.view()
+        if v is None:
+            return
+        v.text_size = pt
+        a = v.selected_annot
+        if a is not None and a.get("kind") == annots.TOOL_TYPEWRITER:
+            if abs(float(a.get("fontsize", 11)) - pt) > 0.01:
+                a["fontsize"] = pt
+                v.ctx.dirty = True
+                v.annotationsChanged.emit()
+                v.viewport().update()
+
+    def refresh_text_size(self):
+        """Show the selected text box's own size when one is picked."""
+        v = self.view()
+        if v is None or not hasattr(self, "text_size_box"):
+            return
+        if self.text_size_box.lineEdit() and self.text_size_box.lineEdit().hasFocus():
+            return
+        a = v.selected_annot
+        if a is not None and a.get("kind") == annots.TOOL_TYPEWRITER:
+            pt = float(a.get("fontsize", 11))
+            txt = str(int(pt)) if abs(pt - int(pt)) < 0.01 else str(pt)
+            if self.text_size_box.currentText() != txt:
+                self.text_size_box.blockSignals(True)
+                self.text_size_box.setEditText(txt)
+                self.text_size_box.blockSignals(False)
 
     def _balloon_label_typed(self):
         """Use what was typed for the next balloon, and continue from it."""
@@ -902,12 +975,45 @@ class MainWindow(QMainWindow):
 
     def _balloon_changed(self, *_):
         shape = self.balloon_shape_box.currentData() or "circle"
+        colour = self.balloon_color_box.currentData() or "red"
         self.settings.set("balloon_shape", shape)
+        self.settings.set("balloon_color", colour)
         v = self.view()
-        if v is not None:
-            v.balloon_shape = shape
-            v.balloon_size = float(self.balloon_size_box.currentData() or 22.0)
-            v.viewport().update()
+        if v is None:
+            return
+        v.balloon_shape = shape
+        v.balloon_color = colour
+        v.balloon_size = float(self.balloon_size_box.currentData() or 22.0)
+        # Apply to the flag note selected now, the way the text size box does.
+        a = v.selected_annot
+        if a is not None and a.get("kind") == annots.TOOL_BALLOON:
+            changed = False
+            if a.get("color") != colour:
+                a["color"] = colour
+                changed = True
+            if a.get("shape") != shape:
+                a["shape"] = shape
+                changed = True
+            if changed:
+                v.ctx.dirty = True
+                v.annotationsChanged.emit()
+        v.viewport().update()
+
+    def refresh_balloon_controls(self):
+        """Show the selected flag note's own colour and shape."""
+        v = self.view()
+        if v is None or not hasattr(self, "balloon_color_box"):
+            return
+        a = v.selected_annot
+        if a is None or a.get("kind") != annots.TOOL_BALLOON:
+            return
+        for box, key, default in ((self.balloon_color_box, "color", "red"),
+                                  (self.balloon_shape_box, "shape", "circle")):
+            i = box.findData(a.get(key, default))
+            if i >= 0 and i != box.currentIndex():
+                box.blockSignals(True)
+                box.setCurrentIndex(i)
+                box.blockSignals(False)
 
     def _stamp_changed(self, _):
         v = self.view()
@@ -1988,6 +2094,8 @@ class MainWindow(QMainWindow):
         # as the user zooms by any other means, so none of them stays lit
         # while showing a zoom that is no longer a fit.
         self.refresh_balloon_label()
+        self.refresh_text_size()
+        self.refresh_balloon_controls()
         self._close_all_btn.setVisible(self.tabs.count() >= 2)
         self.a_close_all.setEnabled(self.tabs.count() >= 1)
         self.a_fitpage.setChecked(v.fit_mode == "page")

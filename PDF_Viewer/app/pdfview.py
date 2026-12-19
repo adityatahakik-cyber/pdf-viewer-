@@ -17,7 +17,7 @@ from .annotations import (TOOL_SELECT, TOOL_HAND, TOOL_ZOOMBOX, TOOL_HIGHLIGHT,
     TOOL_SIGNATURE, TOOL_DATE, TOOL_BALLOON, next_balloon_label, balloon_prefix_in_use,
     DEFAULT_BALLOON_SHAPE, DEFAULT_BALLOON_SIZE, DEFAULT_BALLOON_COLOR,
     TEXT_TOOLS, CLICK_TOOLS, DRAG_TOOLS, STROKE_TOOLS, COLORS, STAMPS,
-    STAMP_COLORS, HIGHLIGHT_OPACITY, AddAnnotation, DeleteAnnotation, make)
+    STAMP_COLORS, HIGHLIGHT_OPACITY, AddAnnotation, DeleteAnnotation, GeometryChange, make)
 
 TILE = 512
 PREVIEW_PX = 640
@@ -126,6 +126,7 @@ class PdfView(QAbstractScrollArea):
         self.rot = 0
         self.balloon_shape = DEFAULT_BALLOON_SHAPE
         self.balloon_next = ""          # typed by the user; blank = automatic
+        self.text_size = 11.0           # points, for new text boxes
         self.balloon_size = DEFAULT_BALLOON_SIZE
         self.balloon_color = DEFAULT_BALLOON_COLOR
         self.cur_page = 0
@@ -820,10 +821,21 @@ class PdfView(QAbstractScrollArea):
             self._draw_note_icon(p, c, col)
         elif k == TOOL_TYPEWRITER:
             r = self.page_to_vp(pno, a["rect"], pr)
+            # The box itself, so you can see where you are dragging and where
+            # the text will go. Drawn on screen only - it is a guide, not
+            # markup, so it is never saved into the PDF or printed.
+            if preview or not a.get("text"):
+                guide = QPen(QColor(col), 1.0, Qt.PenStyle.DashLine)
+            else:
+                guide = QPen(QColor(150, 150, 150, 140), 1.0, Qt.PenStyle.DotLine)
+            p.setPen(guide)
+            p.setBrush(Qt.BrushStyle.NoBrush)
+            p.drawRect(r)
             p.setPen(col)
             f = QFont("Arial"); f.setPixelSize(max(9, int(a.get("fontsize", 11) * self._scale() / self._ppp())))
             p.setFont(f)
-            p.drawText(r, Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop
+            p.drawText(r.adjusted(2, 1, -2, -1),
+                       Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop
                        | Qt.TextFlag.TextWordWrap, a.get("text", ""))
         elif k == TOOL_PEN:
             p.setPen(QPen(col, max(1.2, w * self._scale() / self._ppp()),
@@ -1085,6 +1097,133 @@ class PdfView(QAbstractScrollArea):
         p.setFont(f)
         p.drawText(r, Qt.AlignmentFlag.AlignCenter, name)
 
+    # Which keys hold a piece of markup's position, by kind.
+    GEOM_KEYS = ("rect", "point", "p1", "p2", "strokes", "quads")
+    HANDLE = 7          # side of a resize handle, in screen pixels
+
+    def _geom_of(self, a):
+        """A copy of just the keys that say where the markup sits."""
+        out = {}
+        for k in self.GEOM_KEYS:
+            if k in a:
+                v = a[k]
+                if k == "strokes":
+                    out[k] = [list(st) for st in v]
+                elif k == "quads":
+                    out[k] = [tuple(q) for q in v]
+                else:
+                    out[k] = tuple(v) if isinstance(v, (list, tuple)) else v
+        return out
+
+    def _handles(self, a, pno, pr):
+        """The resize handles for this markup, as {name: QRectF} on screen.
+
+        Returns nothing for kinds that have no meaningful box to pull:
+        a sticky note is a fixed-size icon, and highlights follow the text
+        they mark.
+        """
+        k = a["kind"]
+        if k in (TOOL_NOTE, TOOL_HIGHLIGHT, TOOL_UNDERLINE, TOOL_STRIKEOUT):
+            return {}
+        h = self.HANDLE
+        out = {}
+        if k in (TOOL_LINE, TOOL_ARROW):
+            for name, key in (("p1", "p1"), ("p2", "p2")):
+                x, y = a[key]
+                c = self.page_to_vp(pno, (x, y, x, y), pr).center()
+                out[name] = QRectF(c.x() - h / 2, c.y() - h / 2, h, h)
+            return out
+        r = self._annot_rect(a, pno, pr)
+        if r is None:
+            return {}
+        xs = {"l": r.left(), "c": r.center().x(), "r": r.right()}
+        ys = {"t": r.top(), "m": r.center().y(), "b": r.bottom()}
+        for name in ("tl", "tc", "tr", "ml", "mr", "bl", "bc", "br"):
+            x = xs[{"l": "l", "c": "c", "r": "r"}[name[1]]] if name[0] in "tb" else xs[{"l": "l", "r": "r"}[name[1]]]
+            y = ys[{"t": "t", "m": "m", "b": "b"}[name[0]]]
+            out[name] = QRectF(x - h / 2, y - h / 2, h, h)
+        return out
+
+    def _handle_at(self, pos):
+        """The handle of the selected markup under this point, if any."""
+        a = self.selected_annot
+        if a is None:
+            return None
+        pno = a["page"]
+        pr = self._page_rect_vp(pno)
+        if pr is None:
+            return None
+        for name, rect in self._handles(a, pno, pr).items():
+            if rect.adjusted(-2, -2, 2, 2).contains(pos):
+                return name
+        return None
+
+    def _move_geom(self, a, dx, dy):
+        """Shift the markup by dx, dy in page points."""
+        if "rect" in a:
+            x0, y0, x1, y1 = a["rect"]
+            a["rect"] = (x0 + dx, y0 + dy, x1 + dx, y1 + dy)
+        if "point" in a:
+            x, y = a["point"]
+            a["point"] = (x + dx, y + dy)
+        for key in ("p1", "p2"):
+            if key in a:
+                x, y = a[key]
+                a[key] = (x + dx, y + dy)
+        if "strokes" in a:
+            a["strokes"] = [[(x + dx, y + dy) for (x, y) in st]
+                            for st in a["strokes"]]
+        if "quads" in a:
+            a["quads"] = [(q[0] + dx, q[1] + dy, q[2] + dx, q[3] + dy)
+                          for q in a["quads"]]
+
+    def _resize_geom(self, a, handle, base, dx, dy):
+        """Pull one handle of the markup, from its geometry at drag start."""
+        k = a["kind"]
+        if k in (TOOL_LINE, TOOL_ARROW):
+            x, y = base[handle]
+            a[handle] = (x + dx, y + dy)
+            return
+        if "rect" in base:
+            x0, y0, x1, y1 = base["rect"]
+        elif base.get("strokes"):
+            # Pen marks keep no box of their own, so pull the box around them.
+            xs = [x for st in base["strokes"] for (x, _) in st]
+            ys = [y for st in base["strokes"] for (_, y) in st]
+            x0, y0, x1, y1 = min(xs), min(ys), max(xs), max(ys)
+        else:
+            return
+        if "l" in handle:
+            x0 += dx
+        if "r" in handle:
+            x1 += dx
+        if handle[0] == "t":
+            y0 += dy
+        if handle[0] == "b":
+            y1 += dy
+        # Keep it the right way round and never let it collapse to nothing.
+        if x1 - x0 < 4:
+            if "l" in handle:
+                x0 = x1 - 4
+            else:
+                x1 = x0 + 4
+        if y1 - y0 < 4:
+            if handle[0] == "t":
+                y0 = y1 - 4
+            else:
+                y1 = y0 + 4
+        if "rect" in base:
+            a["rect"] = (x0, y0, x1, y1)
+        if k == TOOL_PEN and base.get("strokes"):
+            # Scale the strokes with the box they sit in.
+            xs = [x for st in base["strokes"] for (x, _) in st]
+            ys = [y for st in base["strokes"] for (_, y) in st]
+            bx0, by0, bx1, by1 = min(xs), min(ys), max(xs), max(ys)
+            sx = (x1 - x0) / max(1e-6, bx1 - bx0)
+            sy = (y1 - y0) / max(1e-6, by1 - by0)
+            a["strokes"] = [[(x0 + (x - bx0) * sx, y0 + (y - by0) * sy)
+                             for (x, y) in st] for st in base["strokes"]]
+
     def _paint_selection(self, p, a, pno, pr):
         r = self._annot_rect(a, pno, pr)
         if r is None:
@@ -1092,6 +1231,11 @@ class PdfView(QAbstractScrollArea):
         p.setPen(QPen(QColor("#1C58CF"), 1, Qt.PenStyle.DashLine))
         p.setBrush(Qt.BrushStyle.NoBrush)
         p.drawRect(r.adjusted(-3, -3, 3, 3))
+        # Handles you can actually pull, so the outline is not just decoration.
+        p.setPen(QPen(QColor("#1C58CF"), 1))
+        p.setBrush(QBrush(QColor(255, 255, 255)))
+        for rect in self._handles(a, pno, pr).values():
+            p.drawRect(rect)
 
     def _annot_rect(self, a, pno, pr):
         k = a["kind"]
@@ -1470,9 +1614,23 @@ class PdfView(QAbstractScrollArea):
             return
         # select-tool: if an annotation is under the cursor, select it
         if self.tool == TOOL_SELECT:
+            # A handle of what is already selected takes the press first, so
+            # you can resize without the click landing on something behind.
+            handle = self._handle_at(pos)
+            if handle is not None:
+                a = self.selected_annot
+                self._drag = dict(base, kind="annot_resize", annot=a,
+                                  handle=handle, geom=self._geom_of(a),
+                                  origin=self.vp_to_page(pos, nearest=True))
+                return
             a = self._annot_hit_test(pos)
             if a is not None:
                 self.selected_annot = a
+                # Press and drag moves it; a press without movement is just
+                # a selection, which is what release decides.
+                self._drag = dict(base, kind="annot_move", annot=a,
+                                  geom=self._geom_of(a),
+                                  origin=self.vp_to_page(pos, nearest=True))
                 self.annotationsChanged.emit()
                 self.viewport().update()
                 return
@@ -1506,6 +1664,50 @@ class PdfView(QAbstractScrollArea):
 
     PLACEMENT_TOOLS = (TOOL_BALLOON, TOOL_STAMP, TOOL_SIGNATURE, TOOL_DATE)
 
+    def _drag_annot(self, d, pos):
+        """Move or resize the selected markup as the mouse moves."""
+        a = d.get("annot")
+        origin = d.get("origin")
+        if a is None or origin is None:
+            return
+        hit = self.vp_to_page(pos, nearest=True)
+        if not hit:
+            return
+        # Work in page points, so the amount moved is the same whatever the
+        # zoom, and keep it on the page the drag started on.
+        dx = hit[1] - origin[1]
+        dy = hit[2] - origin[2]
+        if abs(dx) > 0.01 or abs(dy) > 0.01:
+            d["moved"] = True
+        geom = d["geom"]
+        if d["kind"] == "annot_resize":
+            for k, v in geom.items():
+                a[k] = v
+            self._resize_geom(a, d["handle"], geom, dx, dy)
+        else:
+            for k, v in geom.items():
+                a[k] = v
+            self._move_geom(a, dx, dy)
+        self.viewport().update()
+
+    def _finish_annot_drag(self, d):
+        """Make the move or resize one undoable step."""
+        a = d.get("annot")
+        if a is None:
+            return
+        after = self._geom_of(a)
+        before = d["geom"]
+        if after == before:
+            return
+        # Put it back, then apply through the undo stack, so one Ctrl+Z
+        # returns it to where it was.
+        for k, v in before.items():
+            a[k] = v
+        self.ctx.undo.push(GeometryChange(a, before, after))
+        self.ctx.dirty = True
+        self.annotationsChanged.emit()
+        self.viewport().update()
+
     def mouseMoveEvent(self, e):
         pos = e.position()
         self._last_mouse = pos
@@ -1521,6 +1723,9 @@ class PdfView(QAbstractScrollArea):
         if self._markup_move(pos):
             return
         d = self._drag
+        if d is not None and d.get("kind") in ("annot_move", "annot_resize"):
+            self._drag_annot(d, pos)
+            return
         if d is None:
             if self.presentation:
                 return
@@ -1530,6 +1735,22 @@ class PdfView(QAbstractScrollArea):
                 tip = link.get("uri") or ("Go to page %d" % (link["page"] + 1) if link.get("page", -1) >= 0 else "")
                 if tip:
                     QToolTip.showText(e.globalPosition().toPoint(), tip, self.viewport())
+            elif self.tool == "select" and self._handle_at(pos) is not None:
+                # Show which way this handle pulls.
+                name = self._handle_at(pos)
+                shape = {
+                    "tl": Qt.CursorShape.SizeFDiagCursor,
+                    "br": Qt.CursorShape.SizeFDiagCursor,
+                    "tr": Qt.CursorShape.SizeBDiagCursor,
+                    "bl": Qt.CursorShape.SizeBDiagCursor,
+                    "tc": Qt.CursorShape.SizeVerCursor,
+                    "bc": Qt.CursorShape.SizeVerCursor,
+                    "ml": Qt.CursorShape.SizeHorCursor,
+                    "mr": Qt.CursorShape.SizeHorCursor,
+                }.get(name, Qt.CursorShape.SizeAllCursor)
+                self.viewport().setCursor(shape)
+            elif self.tool == "select" and self._annot_hit_test(pos) is not None:
+                self.viewport().setCursor(Qt.CursorShape.SizeAllCursor)
             elif self.tool == "select" and hit:
                 idx = self._nearest_word(hit[0], hit[1], hit[2], limit=0.01)
                 self.viewport().setCursor(Qt.CursorShape.IBeamCursor if idx is not None
@@ -1606,6 +1827,9 @@ class PdfView(QAbstractScrollArea):
                 self.zoom_in(pos)
             return
         self._apply_cursor()
+        if d.get("kind") in ("annot_move", "annot_resize"):
+            self._finish_annot_drag(d)
+            return
         if not d["moved"]:
             if d.get("link"):
                 self._follow_link(d["link"])
@@ -1783,8 +2007,10 @@ class PdfView(QAbstractScrollArea):
         if self.tool == TOOL_DATE:
             from datetime import date
             text = date.today().strftime(self.date_format)
-            self._add_annot(make(TOOL_TYPEWRITER, pno, rect=(x, y - 8, x + 110, y + 10),
-                                 text=text, color="black", fontsize=11))
+            fs = float(self.text_size)
+            self._add_annot(make(TOOL_TYPEWRITER, pno,
+                                 rect=(x, y - fs * 0.8, x + 11 * fs, y + fs * 0.9),
+                                 text=text, color="black", fontsize=fs))
             self.set_tool(TOOL_SELECT)
             return
         if self.tool == TOOL_BALLOON:
@@ -1895,10 +2121,24 @@ class PdfView(QAbstractScrollArea):
             kind = a["kind"]
             if kind == TOOL_TYPEWRITER:
                 item = make(TOOL_TYPEWRITER, a["page"], rect=a["rect"],
-                            color=self.annot_color, text="", fontsize=11)
+                            color=self.annot_color, text="",
+                            fontsize=float(self.text_size))
                 self._add_annot(item)
                 # ask the user for text now
                 self._prompt_text(item)
+                if not str(item.get("text", "")).strip():
+                    # Nothing typed: do not leave an empty box behind, which
+                    # would be invisible once the guide border is gone.
+                    cmd = DeleteAnnotation(self.ctx.annotations, item)
+                    self.ctx.undo.push(cmd)
+                    self.annotationsChanged.emit()
+                    self.viewport().update()
+                    return True
+                # ---- 3. back to Select, so the box just made can be moved
+                # and resized straight away. Staying on the text tool meant
+                # the next drag made ANOTHER box on top of it.
+                self.selected_annot = item
+                self.set_tool(TOOL_SELECT)
             elif kind in (TOOL_LINE, TOOL_ARROW):
                 item = make(kind, a["page"], p1=a["p1"], p2=a["p2"],
                             color=self.annot_color, width=self.annot_width)
