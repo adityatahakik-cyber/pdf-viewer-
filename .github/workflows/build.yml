@@ -38,18 +38,16 @@ jobs:
           python -m pip install --upgrade pip
           python -m pip install PySide6-Essentials PyMuPDF numpy pyinstaller
 
-      - name: Install UPX
+      - name: Build the app folder (trimmed, not compressed)
         run: |
-          Invoke-WebRequest -Uri "https://github.com/upx/upx/releases/download/v4.2.4/upx-4.2.4-win64.zip" -OutFile upx.zip
-          Expand-Archive upx.zip -DestinationPath upx_dir
-          echo "UPX_DIR=$((Resolve-Path upx_dir/upx-4.2.4-win64).Path)" >> $env:GITHUB_ENV
-
-      - name: Build the .exe (one file, trimmed, compressed)
-        run: |
-          pyinstaller --noconfirm --clean --windowed --onefile `
+          # A folder build, not one file. A one-file build unpacks the whole
+          # app into a temporary folder on EVERY launch, which is most of the
+          # wait before the window appears; a folder build just starts. UPX is
+          # gone for the same reason: it trades launch time for disk space.
+          pyinstaller --noconfirm --clean --windowed --onedir `
             --name PDF_Viewer `
             --icon resources/app.ico `
-            --upx-dir "$env:UPX_DIR" `
+            --noupx `
             --exclude-module tkinter --exclude-module unittest `
             --exclude-module pydoc --exclude-module test `
             --exclude-module PySide6.QtWebEngineCore `
@@ -90,10 +88,14 @@ jobs:
             --exclude-module PySide6.QtHttpServer `
             main.py
 
-      - name: Package the plain .exe into a zip
+      - name: Package the app folder into a zip
         run: |
           cd dist
-          Compress-Archive -Path PDF_Viewer.exe -DestinationPath PDF_Viewer_Windows.zip
+          if (-not (Test-Path PDF_Viewer/PDF_Viewer.exe)) {
+            throw "PyInstaller did not produce dist/PDF_Viewer/PDF_Viewer.exe"
+          }
+          Compress-Archive -Path PDF_Viewer -DestinationPath PDF_Viewer_Windows.zip
+          "{0:N1} MB zipped" -f ((Get-Item PDF_Viewer_Windows.zip).Length / 1MB)
 
       - name: Install Inno Setup
         run: choco install innosetup --no-progress -y
@@ -126,13 +128,11 @@ jobs:
   # ---------------------------------------------------------------- macOS
   build-mac:
     name: Build macOS .app
-    # macos-15-intel, not macos-latest: GitHub's Apple Silicon pool is
-    # capacity-constrained on the free plan and jobs can wait 15 minutes and
-    # then fail to get a machine at all. The Intel pool is separate and has
-    # better availability (supported until August 2027). The resulting app is
-    # x86_64 and runs on Apple Silicon Macs through Rosetta, which macOS
-    # offers to install on first launch if it is missing.
-    runs-on: macos-15-intel
+    # Apple Silicon, so the app is native arm64 and does not run through
+    # Rosetta: that translation was a large part of the wait on every launch.
+    # This pool is capacity-constrained on the free plan, so a run can fail to
+    # get a machine; re-running the job is the fix, the build is unchanged.
+    runs-on: macos-latest
     continue-on-error: true
     timeout-minutes: 45
     defaults:
@@ -221,6 +221,12 @@ jobs:
           codesign -dv dist/PDF_Viewer.app 2>&1 | head -5
           arch=$(lipo -archs dist/PDF_Viewer.app/Contents/MacOS/PDF_Viewer 2>/dev/null || echo unknown)
           echo "built for: $arch"
+          # The whole point of building here is a native app: fail loudly
+          # rather than quietly shipping an Intel build that needs Rosetta.
+          case "$arch" in
+            *arm64*) echo "native Apple Silicon build" ;;
+            *) echo "NOT a native arm64 build (got: $arch)"; exit 1 ;;
+          esac
 
       - name: Package into a zip
         run: |
