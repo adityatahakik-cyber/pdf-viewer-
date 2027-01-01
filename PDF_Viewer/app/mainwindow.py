@@ -9,8 +9,6 @@ from PySide6.QtWidgets import (QMainWindow, QWidget, QTabWidget, QStackedWidget,
                                QGroupBox, QSizePolicy, QMenu)
 from PySide6.QtPrintSupport import QPrinter, QPrintDialog, QAbstractPrintDialog
 
-import numpy as np
-
 from . import icons
 from .document import DocContext, FILE_TYPES, paper_name
 from .panels import DocTab
@@ -2266,6 +2264,7 @@ class MainWindow(QMainWindow):
             pix = page.get_pixmap(matrix=fitz.Matrix(z, z).prerotate(90 if turn else 0), alpha=False)
             img = QImage(pix.samples, pix.width, pix.height, pix.stride, QImage.Format.Format_RGB888)
             if colour_mode != "colour" or line_weight != "normal":
+                import numpy as np
                 arr = np.frombuffer(pix.samples, dtype=np.uint8).reshape(
                     pix.height, pix.stride)[:, :pix.width * 3].reshape(
                     pix.height, pix.width, 3)

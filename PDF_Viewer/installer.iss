@@ -42,7 +42,9 @@ Name: "desktopicon"; Description: "Create a shortcut on the desktop"; GroupDescr
 Name: "assoc"; Description: "Add {#AppName} to the ""Open with"" list for PDF files"; GroupDescription: "File types:"
 
 [Files]
-Source: "dist\{#AppExe}"; DestDir: "{app}"; Flags: ignoreversion
+; A folder build: the exe plus its _internal folder. Installing the whole
+; tree is what lets the app start without unpacking itself each time.
+Source: "dist\PDF_Viewer\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 Source: "README.txt"; DestDir: "{app}"; Flags: ignoreversion isreadme
 
 [Icons]

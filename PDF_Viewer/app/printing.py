@@ -14,7 +14,6 @@ Two things a drawing needs that a plain colour print does not give:
 Both work on the rendered page, so they apply to the drawing and to markup
 alike and need nothing from the PDF itself.
 """
-import numpy as np
 
 # name -> how far dark pixels grow, in pixels at 300 dpi
 LINE_WEIGHTS = {
@@ -33,6 +32,13 @@ COLOR_MODES = [
 ]
 
 
+def _np():
+    """numpy, loaded on first use: importing it costs about a tenth of a
+    second of every launch, and nothing needs it until a page is printed."""
+    import numpy
+    return numpy
+
+
 def to_black_and_white(rgb, colour_to_black=True):
     """Greyscale a page for printing.
 
@@ -41,6 +47,7 @@ def to_black_and_white(rgb, colour_to_black=True):
     its brightness. That keeps red and blue markup readable on paper instead
     of fading into the linework.
     """
+    np = _np()
     a = rgb.astype(np.int16)
     hi = a.max(axis=2)
     lo = a.min(axis=2)
@@ -60,6 +67,7 @@ def to_black_and_white(rgb, colour_to_black=True):
 
 def thicken_lines(rgb, pixels):
     """Grow the dark parts of the page by `pixels`, so thin lines print."""
+    np = _np()
     if pixels <= 0:
         return rgb
     out = rgb

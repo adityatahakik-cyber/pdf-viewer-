@@ -160,12 +160,29 @@ def run(args):
     for f in files:
         win.open_file(f)
     if not files and settings.get("restore_session", True):
-        for path in settings.get("session", []) or []:
-            if os.path.exists(path):
-                win.open_file(path)
+        # Last session's documents open AFTER the window is on screen, one
+        # at a time. Opening them all first meant waiting for every drawing
+        # to load before anything appeared - with five tabs open that was
+        # most of the wait.
+        session = [p for p in (settings.get("session", []) or [])
+                   if os.path.exists(p)]
         idx = settings.get("session_index", 0)
-        if isinstance(idx, int) and 0 <= idx < win.tabs.count():
-            win.tabs.setCurrentIndex(idx)
+
+        def open_next(i=0):
+            if i >= len(session):
+                return
+            try:
+                win.open_file(session[i])
+            except Exception as e:
+                print("could not reopen %s: %s" % (session[i], e))
+            if isinstance(idx, int) and 0 <= idx <= i < win.tabs.count():
+                # Show the tab that was in front last time as soon as it is
+                # there, rather than after the whole set has loaded.
+                win.tabs.setCurrentIndex(idx)
+            if i + 1 < len(session):
+                QTimer.singleShot(0, lambda: open_next(i + 1))
+        if session:
+            QTimer.singleShot(0, open_next)
     rc = app.exec()
     server.close()
     return rc

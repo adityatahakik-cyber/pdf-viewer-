@@ -8,11 +8,17 @@ Publisher: MECH
 
 STARTING UP
 -----------
-The window appears first; the PDF engine and the render helpers load behind
-it in the first moment after. On Windows this makes launch feel immediate.
+The window appears first; the PDF engine, the render helpers and anything
+else heavy load behind it in the first moment after. Documents left open from
+last time are reopened one at a time once the window is up, so five drawings
+no longer mean waiting for all five before anything appears.
+
+On Windows the app is installed as a folder rather than a single file. A
+one-file build has to unpack itself into a temporary folder on every launch,
+which was most of the wait.
+
 On a Mac the very first launch after a download is still slow, because macOS
-checks the whole app once (and on Apple Silicon translates it once); from
-the second launch it is quick.
+checks the whole app once; from the second launch it is quick.
 
 
 WHAT IT DOES
